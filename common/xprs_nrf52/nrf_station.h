@@ -24,8 +24,8 @@ extern "C" {
 #endif
 
 typedef struct {
-    /* The callsign prefix (XPRS 3): "X3" for a fixed station, "X2" for a
-     * movable one. Four characters of the npub follow it. */
+    /* The callsign prefix (XPRS 3): "X3" for a station. Four characters
+     * of the npub follow it. */
     const char *prefix;
     /* A volume that will not take a write (another firmware's files filling
      * it) is formatted, loudly, when this is set. Off, the station runs

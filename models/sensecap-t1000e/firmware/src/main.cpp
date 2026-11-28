@@ -196,15 +196,17 @@ static lrd_ev_t        s_hour_ev[NET_N]; /* heard between sweeps, per network */
 /* ── The key, the callsign, the config and the clock ────────────────────
  *
  * common/xprs_nrf52 (nrf_station.h), shared with the P1-Pro. The callsign
- * prefix is X2, a MOVABLE station (XPRS 3): "a ship, an aircraft, a bus, a
- * car... its position is a reading that expires". This card goes where a
- * person goes; X3 would tell every receiver its position is a place.
+ * prefix is X3, as for every station (XPRS 3; X2 is a bot's). That this
+ * card goes where a person goes is said by `site:portable` in its
+ * t:service, which is what an owner's phone reads to name it first among
+ * its mailboxes. The key is kept across the change of prefix, so a card
+ * that was X2CARD comes back as X3CARD.
  *
  * format_if_full: a card fresh from the factory or back from Meshtastic
  * still holds that firmware's LittleFS in the same place and format. The
  * user's decision (2026-10-07) is to clear it when it will not take our key,
  * loudly; the Meshtastic identity is then gone if the card goes back. */
-#define CALL_PREFIX "X2"
+#define CALL_PREFIX "X3"
 
 /* AES for the LoRa networks: common/xprs_nrf52/nrf_aes.cpp, shared with the
  * P1-Pro (the nRF52840's ECB block, through the SoftDevice once it is up). */
