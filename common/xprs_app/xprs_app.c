@@ -144,6 +144,7 @@ static uint32_t heap_floor(void);   /* the board's, or the default above */
 #include "esp_system.h"
 #include "xprs_psram.h"
 #include "xprs_core.h"
+#include "xci.h"
 
 static const char *TAG = "xprs";
 
@@ -2287,11 +2288,33 @@ static bool pol_owned(void)
     return false;
 }
 
+/* Does this station archive for others (13.0.2)? Then `room:` is a word it
+ * says: on its policy, and on its t:service when the answer is no. */
+static bool pol_archives(void)
+{
+    if (!s_index || !xcfg_get_bool("index_on", true)) return false;
+    const char *serve = xcfg_get("serve", "");
+    return !serve[0] || strstr(serve, "archive") != NULL;
+}
+
+/* 11.9/13.0.2: does it take new people? The owner's `room:no` closes the
+ * door whatever the disk says; left alone, the station decides by its own
+ * count of the people it keeps for (xprsindex_served_max). Closing never
+ * drops anybody already kept for (api_session_extra). Any task: reads. */
+static bool pol_room(void)
+{
+    if (strcmp(xcfg_get("room", ""), "no") == 0) return false;
+    if (s_index && xprsindex_served_count(s_index) >= xprsindex_served_max())
+        return false;
+    return true;
+}
+
 /* The five keys of 11.9, in the fixed order a result and an observation
- * both carry them. Static buffer: one caller at a time, on idx_task. */
+ * both carry them, and `room:` beside them on a station that archives for
+ * others. Static buffer: one caller at a time, on idx_task. */
 static const char *pol_keys(void)
 {
-    static char out[208];               /* the five, bounded below, fit */
+    static char out[224];               /* the five and room:, bounded below, fit */
     char owners[80] = "";
     int o = 0;
     static const char *const k[XAUTH_OWNERS_MAX] = {
@@ -2322,6 +2345,10 @@ static const char *pol_keys(void)
              first[0] ? first : "none",
              serve[0] ? serve : "archive",
              strcmp(alerts, "open") == 0 ? "open" : "owner");
+    if (pol_archives()) {
+        size_t l = strlen(out);
+        snprintf(out + l, sizeof out - l, " room:%s", pol_room() ? "yes" : "no");
+    }
     return out;
 }
 
@@ -2372,7 +2399,13 @@ static int64_t s_tz_next_s;             /* defined with the time zone, below */
 
 /* The keys of 11.9 and 11.10 a cmd:set may carry in the clear. */
 static const char *const k_pol_keys[] = { "owner", "use", "first", "serve",
-                                          "alerts" };
+                                          "alerts", "room" };
+#define K_POL_N ((int)(sizeof k_pol_keys / sizeof k_pol_keys[0]))
+/* And the check-in point's (11.9.1): policy keys in every sense of 11.9 --
+ * owner only, kept, under the replay rule -- with the announcement's own
+ * words. m: is one of them only beside cmd:set; it is still the welcome. */
+static const char *const k_ci_keys[] = { "tag", "file", "m", "title", "until" };
+#define K_CI_N ((int)(sizeof k_ci_keys / sizeof k_ci_keys[0]))
 /* The setup keys a cmd:set may carry IN THE CLEAR (11.4): everything but
  * a password and a private key. A key missing from this list is a command
  * the station reads, verifies, and then silently ignores -- which is how
@@ -2452,7 +2485,7 @@ static void cmdset_result(const char *to, const char *bearer, const char *id,
     /* What IS, as much of it as fits beside the signature: a 200 that names
      * a new key and an address is close to the limit, and the last two
      * fields are the ones a person least needs right now. */
-    char f[160] = "";
+    char f[224] = "";
     if (fields) snprintf(f, sizeof f, "%s", fields);
     int n;
     for (;;) {
@@ -2463,6 +2496,10 @@ static void cmdset_result(const char *to, const char *bearer, const char *id,
         if (n < (int)sizeof w - SIG_ROOM) break;
         char *cut = strstr(f, " zone:");
         if (!cut) cut = strstr(f, " nick:");
+        /* Then the words: a check-in point's welcome is left out of its
+         * result when it would not fit (11.9.1), and a result that says
+         * what IS without its m: is still the answer. */
+        if (!cut && msg && msg[0]) { msg = NULL; continue; }
         if (!cut) {
             ESP_LOGW(TAG, "result %d to %s does not fit (%d bytes): not aired",
                      code, to, n);
@@ -2781,6 +2818,80 @@ static int setup_apply(const xsetup_kv_t *kv, int n, bool sealed, bool trusted,
     return join ? 202 : 200;
 }
 
+/* ── XPRS.md 11.9.1: a check-in point given by the station itself ─────────
+ *
+ * The decision and the wires are xprs_checkin's (xci.c around ci.c, the
+ * Check-in wapp's own C); here is what needs the station: its configuration,
+ * its key, its clock, its position and its radios. Claimed the first time
+ * the point is set or asked for -- a station whose owner never opens one
+ * pays a pointer (docs/reusable.md, "Feature state is claimed when the
+ * feature is configured"). idx_task only.
+ */
+typedef struct {
+    xci_point_t pt, nw;            /* as kept, and as a cmd:set would leave it */
+    xci_book_t  book;              /* who checked in today, the last certificates */
+    char tag[XCI_VAL_MAX + 1], file[XCI_VAL_MAX + 1], m[XCI_VAL_MAX + 1],
+         title[XCI_VAL_MAX + 1], until[32];   /* one cmd:set's values */
+    char wire[CI_EVENT_MAX + 1];   /* an answer or an announcement being built */
+} ck_state_t;
+static ck_state_t *s_ck;
+
+static ck_state_t *ck_get(void)
+{
+    if (!s_ck) s_ck = xprs_big_calloc(1, sizeof *s_ck);
+    return s_ck;
+}
+
+static const char *ck_cfg_get(const char *k, const char *d) { return xcfg_get(k, d); }
+static int ck_cfg_put(const char *k, const char *v)
+{
+    /* Unchanged values are not written: every save is six NVS keys. */
+    if (strcmp(xcfg_get(k, ""), v) == 0) return 0;
+    return xcfg_set(k, v) == ESP_OK ? 0 : -1;
+}
+
+/* The standing announcement: when it last went, and a closing one owed.
+ * [at] 0 means due now -- a point just opened or changed is said at once. */
+static struct {
+    uint32_t at;
+    bool     close_due;
+} s_ckann;
+
+/* A heard cmd:checkin addressed to us, parked for idx_task like every other
+ * command that needs a signature checked (ckin_park, ckin_step). */
+static struct {
+    char wire[XPRS_MAX_WIRE + 1];
+    int  len;
+    int  rssi;
+    char bearer[8];
+    volatile bool pending;
+} s_ckin;
+
+/* The receive side of a check-in: is this a cmd:checkin addressed to us,
+ * while the point is open? Then park it whole -- RAM only, on whichever task
+ * heard it; the signature and the answer are idx_task's (ckin_step). One at
+ * a time: the asker's courier repeats until it is answered. */
+static void ckin_park(const xprs_t *sp, const char *wire, int len,
+                      const char *bearer, int rssi)
+{
+    char type[16], cmd[16], dst[16], from[XPRS_CALL_LEN];
+    if (s_ckin.pending || len <= 0 || len > XPRS_MAX_WIRE) return;
+    if (!xcfg_get("ci_tag", "")[0]) return;          /* no point open */
+    xprs_type(sp, type, sizeof type);
+    if (strcmp(type, "command") != 0) return;
+    if (!xprs_get_str(sp, "cmd", cmd, sizeof cmd) || strcmp(cmd, "checkin") != 0) return;
+    if (!xprs_get_str(sp, "d", dst, sizeof dst) || !is_self(dst)) return;
+    if (!xprs_get_str(sp, "f", from, sizeof from) || !from[0]) return;
+    /* Six that did not verify from the same callsign: not parked (s_setbad). */
+    if (setbad_over(from, (uint32_t)(esp_timer_get_time() / 1000000))) return;
+    memcpy(s_ckin.wire, wire, (size_t)len);
+    s_ckin.wire[len] = 0;
+    s_ckin.len = len;
+    s_ckin.rssi = rssi;
+    snprintf(s_ckin.bearer, sizeof s_ckin.bearer, "%s", bearer ? bearer : "lan");
+    s_ckin.pending = true;                    /* published last */
+}
+
 /*
  * cmd:set, the whole of it: a claim, an owner's policy (11.9), and setting
  * the station up (11.10), in the clear or sealed in `x:`.
@@ -2856,14 +2967,21 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
     /* The command this station answered last, heard again: answered again
      * with what IS now, and not refused as a replay (11.10). */
     if (s_cmdset_last.id[0] && !strcmp(id, s_cmdset_last.id)) {
-        char st[160];
+        char st[224];
+        const char *rmsg = NULL;
         if (xprs_get(&p, "x", &vl) || has_any(&p, k_setup_clear,
                                                 (int)(sizeof k_setup_clear /
                                                       sizeof k_setup_clear[0])))
             setup_state(st, sizeof st);
-        else
+        else if (has_any(&p, k_ci_keys, K_CI_N) && !xprs_get(&p, "state", &vl) &&
+                 ck_get()) {
+            /* A check-in point's command: the point as it is (11.9.1). */
+            xci_load(&s_ck->pt, ck_cfg_get);
+            xci_state(&s_ck->pt, xst_epoch_now(), st, sizeof st);
+            if (s_ck->pt.m[0]) rmsg = s_ck->pt.m;
+        } else
             snprintf(st, sizeof st, "%s", pol_keys());
-        cmdset_result(from, bearer, id, ts, 200, st, NULL);
+        cmdset_result(from, bearer, id, ts, 200, st, rmsg);
         s_cmdset_last.answered_ms = now_ms();
         return;
     }
@@ -2918,7 +3036,10 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
             }
         }
     }
-    bool policy = has_any(&p, k_pol_keys, 5);
+    /* A cmd:set with state: is a device being switched (11.7), never the
+     * check-in point, whatever else it carries. */
+    bool ci_keys = has_any(&p, k_ci_keys, K_CI_N) && !xprs_get(&p, "state", &vl);
+    bool policy = has_any(&p, k_pol_keys, K_POL_N) || ci_keys;
     if (policy && nkv > 0) {
         memset(kv, 0, XSETUP_KV_MAX * sizeof *kv);
         ota_answer(from, bearer, id, 400, "policy and setup keys go separately");
@@ -3006,7 +3127,8 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
     }
 
     int code = 200;
-    char fields[208] = "", why[64] = "";
+    char fields[224] = "", why[64] = "";
+    const char *rmsg = NULL;
     if (nkv > 0) {
         char extra[80] = "";
         code = setup_apply(kv, nkv, sealed, trusted, from, bearer, id,
@@ -3031,6 +3153,34 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
             ota_answer(from, bearer, id, 400, "alerts: owner|open");
             return;
         }
+        char room[8] = "";
+        if (xprs_get_str(&p, "room", room, sizeof room) &&
+            strcmp(room, "yes") && strcmp(room, "no")) {
+            ota_answer(from, bearer, id, 400, "room: yes|no");
+            return;
+        }
+        /* 11.9.1: the check-in point, checked whole on a copy first. */
+        bool ci_was_open = false;
+        if (ci_keys) {
+            if (!ck_get()) {
+                ota_answer(from, bearer, id, 429, "no memory for that, ask again");
+                return;
+            }
+            xci_load(&s_ck->pt, ck_cfg_get);
+            ci_was_open = xci_open(&s_ck->pt);
+            s_ck->nw = s_ck->pt;
+            xci_set_t cs = { 0 };
+            if (xprs_get_str(&p, "tag", s_ck->tag, sizeof s_ck->tag))       cs.tag = s_ck->tag;
+            if (xprs_get_str(&p, "file", s_ck->file, sizeof s_ck->file))    cs.file = s_ck->file;
+            if (xprs_get_str(&p, "m", s_ck->m, sizeof s_ck->m))             cs.m = s_ck->m;
+            if (xprs_get_str(&p, "title", s_ck->title, sizeof s_ck->title)) cs.title = s_ck->title;
+            if (xprs_get_str(&p, "until", s_ck->until, sizeof s_ck->until)) cs.until = s_ck->until;
+            char cwhy[64];
+            if (xci_apply(&s_ck->nw, &cs, xst_epoch_now(), cwhy, sizeof cwhy) != 200) {
+                ota_answer(from, bearer, id, 400, cwhy);
+                return;
+            }
+        }
         if (xprs_get_str(&p, "use", v, sizeof v)) {
             if (strcmp(v, "all") && strcmp(v, "listed") && strcmp(v, "owners") &&
                 strcmp(v, "none")) {
@@ -3047,12 +3197,27 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
             xcfg_set("alerts", v);
             s_alrt_dirty = true;            /* whose alerts stand changed */
         }
-        /* 11.7: the result states what IS, all five of them. */
-        snprintf(fields, sizeof fields, "%s", pol_keys());
+        if (room[0]) xcfg_set("room", room);
+        if (ci_keys) {
+            xci_save(&s_ck->nw, ck_cfg_put);
+            /* Said on the air at once when it opened or changed; a point
+             * that closed airs the one that ends in a minute (ckin_tick). */
+            if (memcmp(&s_ck->nw, &s_ck->pt, sizeof s_ck->nw) != 0) {
+                if (xci_open(&s_ck->nw))  { s_ckann.at = 0; s_ckann.close_due = false; }
+                else if (ci_was_open)     s_ckann.close_due = true;
+            }
+            /* 11.9.1: the result states the point as it is, and its
+             * welcome when that fits (cmdset_result leaves it out if not). */
+            xci_state(&s_ck->nw, xst_epoch_now(), fields, sizeof fields);
+            if (s_ck->nw.m[0]) rmsg = s_ck->nw.m;
+        } else {
+            /* 11.7: the result states what IS, all five of them. */
+            snprintf(fields, sizeof fields, "%s", pol_keys());
+        }
         ESP_LOGW(TAG, "policy set by %s: %s", from, fields);
     }
     xcfg_set("polts", ts);
-    cmdset_result(from, bearer, id, ts, code, fields, NULL);
+    cmdset_result(from, bearer, id, ts, code, fields, rmsg);
     snprintf(s_cmdset_last.id, sizeof s_cmdset_last.id, "%s", id);
     s_cmdset_last.answered_ms = now_ms();
 }
@@ -3177,6 +3342,9 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
      * same way, verified and answered on idx_task. */
     xdiag_park_parsed(&sp, wire, len, bearer);
 
+    /* 11.9.1: a check-in at this station's point, likewise. */
+    ckin_park(&sp, wire, len, bearer, rssi);
+
     /* 13.7: a receipt heard. Park it -- the signature decides whether it
      * means anything, and that is curve work for idx_task. An unverifiable
      * one changes nothing, which is the whole reason it must be checked:
@@ -3291,7 +3459,9 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
         bool sealed = !has_cmd && xprs_get(&sp, "x", &vl);
         if (!sealed) {
             if (!has_cmd || strcmp(cmd, "set") != 0) break;
-            if (!has_any(&sp, k_pol_keys, 5) && !has_any(&sp, k_setup_clear,
+            bool ci = has_any(&sp, k_ci_keys, K_CI_N) && !xprs_get(&sp, "state", &vl);
+            if (!has_any(&sp, k_pol_keys, K_POL_N) && !ci &&
+                !has_any(&sp, k_setup_clear,
                                                         (int)(sizeof k_setup_clear /
                                                               sizeof k_setup_clear[0])))
                 break;                  /* a device cmd:set, not ours */
@@ -9058,6 +9228,124 @@ static void fw_fetch_start(void)
     xfw_start(&cfg);
 }
 
+/*
+ * 11.9.1: one parked cmd:checkin, answered. The gate is the wapp's and the
+ * spec's: signed and verified against the key held for the asker (none held
+ * yet: no answer, and the asker is asked for its t:identity -- its courier
+ * airs the same ask again within the minute), fresh, addressed here, heard
+ * directly, on a local bearer when the point is in person; once a day per
+ * visitor (429), and the same ask again gets the same certificate bytes.
+ */
+static void ckin_step(void)
+{
+    char wire[XPRS_MAX_WIRE + 1], bearer[8];
+    int len = s_ckin.len, rssi = s_ckin.rssi;
+    if (len <= 0 || len > XPRS_MAX_WIRE) { s_ckin.pending = false; return; }
+    memcpy(wire, s_ckin.wire, (size_t)len);
+    wire[len] = 0;
+    snprintf(bearer, sizeof bearer, "%s", s_ckin.bearer);
+    s_ckin.pending = false;
+
+    if (!ck_get()) return;
+    xprs_t p;
+    if (!xprs_parse(wire, len, &p)) return;
+    char from[XPRS_CALL_LEN] = "", id[8] = "", scope[12] = "", ts[32] = "", via[64] = "";
+    xprs_get_str(&p, "f", from, sizeof from);
+    xprs_get_str(&p, "scope", scope, sizeof scope);
+    xprs_get_str(&p, "ts", ts, sizeof ts);
+    xprs_get_str(&p, "via", via, sizeof via);
+    if (!from[0] || !xprs_id_of(wire, len, id)) return;
+
+    int vl = 0;
+    int sig = XCI_SIG_NONE;
+    if (xprs_get(&p, "sig", &vl)) {
+        const uint8_t *key = any_key(from);
+        if (!key) sig = XCI_SIG_UNKNOWN;
+        else if (xprsid_verify(&p, key)) sig = XCI_SIG_OK;
+        else if (xprssig_last_result() == XPRSSIG_NO_MEM) sig = XCI_SIG_UNKNOWN;
+        else sig = XCI_SIG_BAD;
+    }
+    if (sig == XCI_SIG_BAD || sig == XCI_SIG_NONE)
+        setbad_note(from, (uint32_t)(esp_timer_get_time() / 1000000));
+
+    xci_load(&s_ck->pt, ck_cfg_get);
+    char pos[24] = "";
+    uint32_t acc = 0;
+    if (!xwc_station_pos(pos, sizeof pos, &acc)) pos[0] = 0;
+    uint32_t now = xst_epoch_now();
+    int tz_min = xst_tz(NULL) / 60;
+    xci_heard_t h = { .id = id, .from = from, .scope = scope, .ts = ts,
+                      .bearer = bearer, .via = via, .rssi = rssi, .sig = sig };
+    int n = 0, again = 0;
+    int code = xci_answer(&s_ck->pt, &s_ck->book, &h, now, tz_min, s_call, pos,
+                          s_ck->wire, sizeof s_ck->wire, &n, &again);
+    if (code < 0) {
+        if (sig == XCI_SIG_UNKNOWN && s_call[0]) {
+            /* Whose key is this? 6.3's ask, to the asker only. */
+            char w[XPRS_MAX_WIRE + 1], tsf[32];
+            time_field(tsf, sizeof tsf);
+            int k = snprintf(w, sizeof w, "t:request f:%s d:%s %s q:identity",
+                             s_call, from, tsf);
+            if (k > 0 && k < (int)sizeof w - SIG_ROOM) {
+                k = sign_wire(w, k, sizeof w);
+                reply_air(bearer, from, w, k);
+            }
+            ESP_LOGI(TAG, "check-in from %s: no key held yet, asked for it", from);
+        }
+        return;
+    }
+    if (!again) n = sign_wire(s_ck->wire, n, sizeof s_ck->wire);
+    if (n <= 0 || n > XPRS_MAX_WIRE) return;
+    reply_air(bearer, from, s_ck->wire, n);
+    ESP_LOGW(TAG, "check-in from %s on %s: %d%s", from, bearer, code, again ? " (again)" : "");
+    if (code != CI_OK || again) return;
+    xci_book_note(&s_ck->book, id, from, ci_day(now, tz_min), s_ck->wire, n);
+
+    /* The welcome, to the visitor, as a direct message (11.9.1): through the
+     * door a phone's message takes, so it is also kept as mail. */
+    if (s_ck->pt.m[0]) {
+        char w[XPRS_MAX_WIRE + 1], tsf[32];
+        time_field(tsf, sizeof tsf);
+        int k = snprintf(w, sizeof w, "t:message f:%s d:%s %s m:%s",
+                         s_call, from, tsf, s_ck->pt.m);
+        if (k > 0 && k < (int)sizeof w - SIG_ROOM) {
+            k = sign_wire(w, k, sizeof w);
+            api_send_wire(w, k, NULL, NULL, 0);
+        }
+    }
+}
+
+/*
+ * 11.9.1: the point's standing announcement (section 26), from idx_task's
+ * own loop: once when it opens or changes, then every fifteen minutes while
+ * it stays open, and one that ends in a minute when the owner closes it, so
+ * the pin leaves other people's maps. No clock or no position: nothing --
+ * a point without a place is not one -- and asked again next round.
+ */
+static void ckin_tick(void)
+{
+    bool open = xcfg_get("ci_tag", "")[0] != 0;
+    if (!open && !s_ckann.close_due) return;
+    uint32_t now = xst_epoch_now();
+    if (!now || !s_call[0]) return;
+    if (open && s_ckann.at && now - s_ckann.at < XCI_POINT_EVERY_S) return;
+    if (!ck_get()) return;
+    xci_load(&s_ck->pt, ck_cfg_get);
+    char pos[24] = "";
+    uint32_t acc = 0;
+    bool closing = !open;
+    s_ckann.at = now;                     /* tried: next round in 15 minutes */
+    s_ckann.close_due = false;
+    if (!xwc_station_pos(pos, sizeof pos, &acc)) return;
+    int n = xci_announce(s_ck->wire, sizeof s_ck->wire, s_call, &s_ck->pt, now,
+                         pos, closing);
+    if (n <= 0 || n > XPRS_MAX_WIRE - SIG_ROOM) return;
+    n = sign_wire(s_ck->wire, n, sizeof s_ck->wire);
+    bool sent = api_send_wire(s_ck->wire, n, NULL, NULL, 0);
+    ESP_LOGI(TAG, "check-in point %s (%d bytes)%s", closing ? "closed" : "announced",
+             n, sent ? "" : ": no bearer took it");
+}
+
 static void idx_task(void *arg)
 {
     (void)arg;
@@ -9391,6 +9679,10 @@ static void idx_task(void *arg)
                              xota_version());
             if (held > 0 && n > 0 && n < (int)sizeof w)
                 n += snprintf(w + n, sizeof w - (size_t)n, " mail:%d", held);
+            /* 13.0.2: room:no when newcomers are sent elsewhere, by the
+             * owner's word or the station's own count; absent is yes. */
+            if (pol_archives() && !pol_room() && n > 0 && n < (int)sizeof w)
+                n += snprintf(w + n, sizeof w - (size_t)n, " room:no");
             /* uptime, health word, last crash: a few bytes on a packet that
              * goes out anyway, so a sick node is visible without an ask. */
             if (n > 0 && n < (int)sizeof w)
@@ -9416,6 +9708,11 @@ no_announce:
             air_identity();
         }
 
+        /* 11.9.1: a check-in asked for, and the point's announcement when
+         * it is due (a time compare per round; the work is rare). */
+        if (s_ckin.pending) ckin_step();
+        ckin_tick();
+
         /* 25.9: the policy this station's owner set, on request. */
         if (s_qpol.pending) {
             char to[XPRS_CALL_LEN], bearer[8];
@@ -9427,6 +9724,12 @@ no_announce:
             int n = snprintf(w, sizeof w,
                              "t:observation f:%s d:%s %s s:policy %s",
                              s_call, to, ts, pol_keys());
+            /* 11.9.1: and the check-in point's tag: while one is open,
+             * when it fits beside the signature. */
+            const char *ctag = xcfg_get("ci_tag", "");
+            if (ctag[0] && n > 0 &&
+                n + 5 + (int)strlen(ctag) <= XPRS_MAX_WIRE - SIG_ROOM)
+                n += snprintf(w + n, sizeof w - (size_t)n, " tag:%s", ctag);
             if (n > 0 && n < (int)sizeof w) {
                 n = sign_wire(w, n, sizeof w);
                 idx_air(bearer, w, n);
@@ -10412,6 +10715,8 @@ static void api_heard(const xprs_t *p, const char *wire, int len)
     if (!xprs_get_str(p, "f", from, sizeof from) || !from[0]) return;
     if (is_self(from)) return;
     if (xst_ingest_parsed_ex(p, "lan", 0, 0, "")) xst_dev_mark_api(from, "lan");
+    /* A check-in handed over the station's own network (11.9.1). */
+    ckin_park(p, wire, len, "lan", 0);
     if (!s_apih.pending) {
         snprintf(s_apih.call, sizeof s_apih.call, "%s", from);
         s_apih.pending = true;                  /* published last */
@@ -10487,7 +10792,10 @@ static int api_session_extra(const char *call, char *buf, size_t cap)
     if (xprsindex_serves(s_index, call)) {
         xprsindex_serve_touch(s_index, call, now);
         n += snprintf(buf + n, cap - (size_t)n, ",\"holders\":[\"%s\"]", s_call);
-    } else if (xprsindex_served_count(s_index) < xprsindex_served_max()) {
+    } else if (pol_room()) {
+        /* Room for a newcomer (13.0.2): by the station's own count, unless
+         * its owner closed the door (11.9 `room:no`). Those already kept
+         * for are served above whatever this says. */
         xprsindex_serve_note(s_index, call, now);
         n += snprintf(buf + n, cap - (size_t)n, ",\"holders\":[],\"offer\":\"%s\"", s_call);
         ESP_LOGI(TAG, "mailbox offered to %s (%d served)", call,

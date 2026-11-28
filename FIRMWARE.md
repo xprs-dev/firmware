@@ -191,6 +191,24 @@ the phone, and from there:
 | identity | `key:new`, or an `nsec` sealed; `202 k:<new npub>` under the old key, a restart, `t:identity` and `200` under the new one | `setup_apply()`, `keyres_step()` |
 | licensed callsign | `cmd:set call:CT1ABC`, or `call:derived` to go back; `202` under the old name, a restart, `t:identity f:CT1ABC k:<same npub>` and `200 k:<same npub>` under the new one. The key does not change, and the derived callsign still reaches the station (XPRS.md 6.4.2) | `setup_call()`, `call_load()`, `keyres_step()` |
 | stats | `cmd:zdiag`, owner only | `common/xprs_diag` |
+| policy | `cmd:set use: first: serve: alerts: room:`, owner only; `room:no` closes the archiver to newcomers (XPRS.md 13.0.2) and the `t:service` then says `room:no` | `cmdset_apply()`, `pol_keys()`, `pol_room()` |
+| check-in point | `cmd:set tag:checkin[,<kind>][,in-person] file: m: title: until:` (`tag:none` closes it, `m:none` clears the welcome), owner only; answered with the point as it is (XPRS.md 11.9.1) | `cmdset_apply()`, `common/xprs_checkin` |
+
+**A check-in point is a station setting (XPRS.md 11.9.1).** Once its owner
+opens one, the station answers `t:command cmd:checkin` addressed to it with a
+signed certificate, exactly as the Check-in wapp does: the decision and the
+wires are the wapp's own `ci.c`, copied into `common/xprs_checkin` with the
+few helpers it needs, and `xci.c` around it keeps the setting (the `ci_*`
+config keys), the book of who checked in today (RAM: a restart forgets it)
+and the last four certificates, so a repeated ask gets the same bytes.
+`ckin_park()` takes the ask off the radio, `ckin_step()` verifies and answers
+on idx_task, and sends the welcome as a direct message after a 200;
+`ckin_tick()` announces the point (`t:event title:check-ins-open`) when it
+opens or changes and every fifteen minutes while open, and a closing one that
+ends in a minute. No clock or no shared position: no announcement, and a
+certificate is a `500`. The announcement is one packet: the labels and the
+place go first, then the badge when it fits, then the welcome cut at a word.
+`common/xprs_checkin/test_xci_host.sh` is its host test.
 
 Secrets travel only sealed, and are opened only after the signature and the
 allow-list have passed: `common/xprs_sig/xprsseal.c` is ECDH to the X

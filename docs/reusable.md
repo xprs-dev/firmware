@@ -218,6 +218,27 @@ reuse potential.
   any other listener that learns of a station without an XPRS wire) should
   report sightings this way rather than through a fake wire.
 
+## Pure C shared with the wapps (common/xprs_checkin)
+
+- **`ci.c` / `ci.h`** -- COPIED from `apps/checkin` (the Check-in wapp):
+  the check-in decision (`ci_decide`), the certificate (`ci_build_result`),
+  the point's `t:event` (`ci_build_point`), labels and badge references
+  (`ci_label`, `ci_ref_of`), `ci_day`. Only the `#include` lines differ;
+  change the wapp's copy first and bring it over, so a station and a phone
+  decide a check-in the same way. The firmware has no build path into the
+  sibling `apps` checkout (every component lives in this repo), which is why
+  it is a copy and not a reference.
+- **`ci_util.c`** -- the `al_*` string/time helpers (`al_stamp`/`al_epoch`:
+  YYYY-MM-DD_HH:MM:SS <-> epoch without libc time, `al_field`: one field
+  off a wire, `m:` to the end) and `wst_pos_parse`/`wst_pos_ok` ("lat,lon"
+  checked, x1e7), copied function for function from `apps/alerts/util.c` and
+  `apps/sdk/wapp_stations.c`. Reach for them before writing another wire
+  field reader or stamp formatter in a pure component.
+- **`xci.c`** -- a station-side setting kept through `xcfg_get`/`xcfg_set`
+  by callback (`xci_load(pt, get)`, `xci_save(pt, put)`), so the host test
+  runs the persistence with a fake store: the shape to copy for the next
+  setting an owner sets with `cmd:set`.
+
 ## Reticulum beyond single packets
 
 - **`common/xprs_rns/rns_link.{c,h}`** -- an RNS link, initiator side,
