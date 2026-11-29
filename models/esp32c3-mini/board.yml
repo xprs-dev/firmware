@@ -104,6 +104,9 @@ docs:
   - {title: "Station plan (written before the work)", url: "models/esp32c3-mini/docs/station-plan.md"}
 
 images:
+  - file: hardware/images/supermini.png
+    caption: 'ESP32-C3 SuperMini, the board this firmware is measured on: USB-C, BOOT and RST, the LED on GPIO8, the chip antenna.'
+    credit: "XPRS, drawn from the bench board (source: supermini.svg)"
   - file: hardware/images/product-front.png
     caption: 'ESP32-C3-DevKitM-1, isometric.'
     credit: "Espressif, ESP32-C3-DevKitM-1 user guide"
