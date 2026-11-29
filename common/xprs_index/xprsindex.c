@@ -387,6 +387,12 @@ struct xprsidx_s {
     int      reg_n;
     bool     reg_dirty;
     uint64_t max_bytes;             /* 0 = no cap */
+    /* The owners (xprsindex_set_mine), and a clear of other people's
+     * records in progress: every segment below purge_upto is retired, once
+     * the records numbered before the clear (below purge_wait) are written. */
+    bool   (*mine)(const char *from);
+    uint32_t purge_upto, purge_wait;
+    bool     trim;      /* the budget was lowered: evict without waiting for a write */
     /* The XDIR1 directory (36.9), kept rather than recomputed. Rebuilding it
      * means reading every record in the store: on the dongle's filled card
      * that is ~800k reads and 256 MB off the SD, holding this store's lock
@@ -1989,6 +1995,50 @@ static bool xi_is_alert(const xi_rec_t *r)
     return xprs_get(&p, "until", &vlen) != NULL && vlen > 0;
 }
 
+/* ── The owner's kinds (xprsindex.h, "The owner's view of the store") ──── */
+
+enum { XI_K_NONE = 0, XI_K_MINE, XI_K_MAIL, XI_K_OTHERS };
+
+/* Written by this station or one of its owners: the author alone decides,
+ * whatever the record is. */
+static bool xi_by_us(const xprsidx_t *st, const xi_rec_t *r)
+{
+    if (st->own[0] && xi_base_eq(r->from, st->own)) return true;
+    return st->mine && st->mine(r->from);
+}
+
+/* What a person writes, as against what a station says about itself
+ * (status, identity, answers to commands): the part of "ours" an owner
+ * means by "my messages", and the part that is never evicted. Identities
+ * are left out on purpose: announced again and again, carrying every copy
+ * would fill the store with one station's key. */
+static bool xi_is_written(uint8_t type)
+{
+    switch (type) {
+    case XI_T_MESSAGE: case XI_T_REACTION: case XI_T_BLOG:  case XI_T_EVENT:
+    case XI_T_WARNING: case XI_T_SOS:      case XI_T_INFO:  case XI_T_PLACE:
+    case XI_T_POLL:    case XI_T_FILE:     case XI_T_OFFER: case XI_T_NEED:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static int xi_kind_of(const xprsidx_t *st, const xi_rec_t *r)
+{
+    bool ours = xi_by_us(st, r);
+    if (ours && xi_is_written(r->type)) return XI_K_MINE;
+    if (r->flags & XI_F_MAIL) return XI_K_MAIL;
+    if (ours || r->type == XI_T_IDENTITY || xi_is_alert(r)) return XI_K_NONE;
+    return XI_K_OTHERS;
+}
+
+/* What a record costs the volume: its header, its bytes, its table slot. */
+static uint32_t xi_rec_cost(const xi_rec_t *r)
+{
+    return (uint32_t)sizeof(xi_vhdr_t) + r->len + 4u;
+}
+
 /* Over budget? Delete the oldest segment, carrying mail forward (36.11).
  * Writer task only, lock held. One segment per call -- the writer loops. */
 /* Bytes the store actually occupies: every segment file, as the volume
@@ -2142,16 +2192,49 @@ static void xi_evict_breathe(xprsidx_t *st, uint32_t done)
 #endif
 }
 
+static void xi_pend_flush(xprsidx_t *st);   /* below, with the writer */
+static void xi_sync(xprsidx_t *st);         /* below, with the queries */
+
+/* Is a clear (xprsindex_clear_others) due to retire the oldest segment now?
+ * Done once every segment below purge_upto is gone. It waits while records
+ * numbered before the clear are still in the write queue: they belong to
+ * the segment being retired, which would otherwise be reopened behind it. */
+static bool xi_purge_due(xprsidx_t *st)
+{
+    if (!st->purge_upto) return false;
+    if (st->nseg == 0 || st->oldest_first >= st->purge_upto) {
+        XI_LOGI("clear: other people's records are gone");
+        st->purge_upto = st->purge_wait = 0;
+        return false;
+    }
+    return st->written_end >= st->purge_wait || st->q_count == 0;
+}
+
 static bool xi_evict_locked(xprsidx_t *st)
 {
-    if (st->nseg < 2) return false;
+    const bool purge = xi_purge_due(st);
+    if (!purge && st->nseg < 2) return false;
     uint64_t used = xi_used_bytes(st);
     const bool over = st->max_bytes && used > st->max_bytes;
     const bool tight = !over && xi_volume_tight(st);
-    if (!over && !tight) return false;
+    if (!over && !tight && !purge) return false;
 
     uint32_t first = st->oldest_first;
-    if (first == st->active_first) return false;     /* never the active one */
+    if (first == st->active_first) {
+        if (!purge) return false;                    /* never the active one */
+        /* A clear retires the segment being written too: close it, and the
+         * next record (a carried one, or the next heard) starts the
+         * segment the clear numbered from. */
+        xi_pend_flush(st);
+        xi_zone_flush(st);
+        if (st->active_fp) fclose(st->active_fp);
+        st->active_fp = NULL;
+        st->active_first = xi_seg_of(st, st->next_index);
+        if (st->active_first == first) {             /* cannot happen: the clear rolled */
+            st->purge_upto = st->purge_wait = 0;
+            return false;
+        }
+    }
 
     char path[96];
     xi_seg_path(st, path, sizeof path, first);
@@ -2163,6 +2246,13 @@ static bool xi_evict_locked(xprsidx_t *st)
     xi_rec_t peek;
     (void)xi_read_rec(st, first, &peek);
     const bool readable = st->read_fp != NULL;
+    if (purge && !readable) {
+        /* A clear deletes only what it has read and judged; a segment it
+         * cannot read may hold somebody's mail. Left for eviction. */
+        XI_LOGE("clear: %s unreadable (%s), stopping", path, strerror(errno));
+        st->purge_upto = st->purge_wait = 0;
+        return false;
+    }
     /* Not fatal -- the segment is still dropped -- but it means 36.11 carried
      * nothing forward, so mail somebody asked for is gone. Never silently. */
     if (tight) XI_LOGW("volume short of room: %s goes, the archive inside its budget", path);
@@ -2194,6 +2284,7 @@ static bool xi_evict_locked(xprsidx_t *st)
      * 256 carried, the store held 48 s each time). */
     uint32_t c2_seen = 0, c2_skip = 0, c2_at = 0;
     for (int pass = 0; pass < 2 && readable; pass++) {
+        if (pass == 1 && purge) break;             /* a clear is one pass */
         if (pass == 1) {
             const uint32_t half = st->recs / 2u;
             const uint32_t room = (uint32_t)carried < half ? half - (uint32_t)carried : 0u;
@@ -2219,6 +2310,19 @@ static bool xi_evict_locked(xprsidx_t *st)
                 continue;
             }
             int cls = xi_class_of(st, &r);
+            const int kind = xi_kind_of(st, &r);
+            if (purge) {
+                /* A clear: other people's records go, everything else is
+                 * carried -- every class of mail, whatever the budget. */
+                if (kind == XI_K_OTHERS) continue;
+                if (r.flags & XI_F_MAIL) xi_auth_add(st, r.from);
+                r.index = st->next_index++;
+                if (xi_write_rec(st, &r)) carried++;
+                continue;
+            }
+            /* What the owners wrote is carried in the first pass, whatever
+             * its class: a limit makes room from other people's records. */
+            if (kind == XI_K_MINE) cls = 3;
             if (pass == 0 && cls == 2) { c2_seen += 1; continue; }  /* waits for pass 2 */
             if (pass == 1 && cls != 2) continue;   /* already carried */
             if (pass == 1) {
@@ -2332,7 +2436,102 @@ int xprsidx_bearer_reach(int bearer, bool lora_local)
 
 void xprsindex_set_max_bytes(xprsidx_t *st, uint64_t bytes)
 {
-    if (st) st->max_bytes = bytes;
+    if (!st) return;
+    if (bytes && (!st->max_bytes || bytes < st->max_bytes)) st->trim = true;
+    st->max_bytes = bytes;
+#ifndef XPRSIDX_HOST_TEST
+    /* A lower budget is met now, not when the next packet is written. */
+    if (st->trim && st->writer) xTaskNotifyGive(st->writer);
+#endif
+}
+
+uint64_t xprsindex_max_bytes(const xprsidx_t *st)
+{
+    return st ? st->max_bytes : 0;
+}
+
+/* ── The owner's view (xprsindex.h) ────────────────────────────────────── */
+
+void xprsindex_set_mine(xprsidx_t *st, bool (*mine)(const char *from))
+{
+    if (!st) return;
+    XI_LOCK(st);
+    st->mine = mine;
+    XI_UNLOCK(st);
+}
+
+/* Eight records a lock: the web server's one task waits at most that long
+ * for the store (see xi_evict_breathe). */
+#define XI_TALLY_PER_LOCK 8u
+
+bool xprsindex_tally_step(xprsidx_t *st, xprsidx_tally_t *t, uint32_t max)
+{
+    if (!t) return true;
+    if (!st || !st->ready) return true;
+    xi_rec_t r;
+    uint32_t done = 0;
+    while (done < max) {
+        XI_LOCK(st);
+        if (!t->started) {
+            t->started = true;
+            t->cursor = st->oldest_first;
+            /* Only what was there when the walk began: a record eviction
+             * carries forward meanwhile gets a new index past this, and
+             * counting it there too counted it twice (a C3 said 1051 mail
+             * records of 750). */
+            t->end = st->written_end < st->next_index ? st->written_end : st->next_index;
+        }
+        if (t->cursor < st->oldest_first) t->cursor = st->oldest_first; /* evicted meanwhile */
+        if (done == 0) xi_sync(st);
+        uint32_t end = t->end;
+        for (uint32_t k = 0; k < XI_TALLY_PER_LOCK && done < max && t->cursor < end;
+             k++, done++, t->cursor++) {
+            if (!xi_read_rec(st, t->cursor, &r)) continue;
+            switch (xi_kind_of(st, &r)) {
+            case XI_K_MINE:   t->mine_n++;   t->mine_b += xi_rec_cost(&r);   break;
+            case XI_K_MAIL:   t->mail_n++;   t->mail_b += xi_rec_cost(&r);   break;
+            case XI_K_OTHERS: t->others_n++; t->others_b += xi_rec_cost(&r); break;
+            default: break;
+            }
+        }
+        bool finished = t->cursor >= end;
+        XI_UNLOCK(st);
+        if (finished) return true;
+#ifndef XPRSIDX_HOST_TEST
+        vTaskDelay(1);
+#endif
+    }
+    return false;
+}
+
+bool xprsindex_clear_others(xprsidx_t *st)
+{
+    if (!st || !st->ready) return false;
+    XI_LOCK(st);
+    if (st->purge_upto) { XI_UNLOCK(st); return false; }
+    /* Everything numbered so far is retired; what is numbered from here on
+     * starts a segment of its own, so the one being written can go too. The
+     * indices it leaves unfilled are holes, which every reader survives
+     * (the same roll an old-format segment gets at open). */
+    st->purge_wait = st->next_index;
+    uint32_t base = xi_seg_of(st, st->next_index);
+    if (st->next_index != base) st->next_index = base + st->recs;
+    st->purge_upto = st->next_index;
+    XI_LOGI("clear: other people's records below %u go", (unsigned)st->purge_upto);
+#ifdef XPRSIDX_HOST_TEST
+    while (xi_evict_locked(st)) {}
+    xi_count_held(st);
+#endif
+    XI_UNLOCK(st);
+#ifndef XPRSIDX_HOST_TEST
+    if (st->writer) xTaskNotifyGive(st->writer);
+#endif
+    return true;
+}
+
+bool xprsindex_clearing(const xprsidx_t *st)
+{
+    return st && st->purge_upto != 0;
 }
 
 uint64_t xprsindex_budget(const char *mount, uint64_t base, bool always_on)
@@ -3176,12 +3375,15 @@ static void xi_writer_task(void *arg)
             }
             XI_UNLOCK(st);
         }
-        if (n) {
+        /* Housekeeping also when nothing was written: a clear asked for,
+         * or a budget lowered, is met on this pass, not the next packet's. */
+        if (n || st->purge_upto || st->trim) {
             XI_LOCK(st);
             xi_sync_card(st);
             /* Over budget? One segment per pass keeps the card burst short
-             * (36.11: mail carries forward, the spool goes first). */
-            xi_evict_locked(st);
+             * (36.11: mail carries forward, the spool goes first). Once it
+             * has nothing to give, a lowered budget waits for writes again. */
+            if (!xi_evict_locked(st)) st->trim = false;
             if (st->decl_dirty) xi_decl_save(st);
     if (st->served_dirty) xi_served_save(st);
             if (st->reg_dirty) xi_reg_save(st);

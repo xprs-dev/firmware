@@ -252,6 +252,28 @@ by the dongle with a handful of callbacks.
 | `cmd:zdiag` | one frame: `fw: uptime: peers: zr:<reset> zm:<free/largest/min KB> zh:<up/required> zn:<rx/tx/cancel/drop> zs:<done/issued/fail> zp:<slot/state> [zc:<task>]` |
 | `cmd:zcore` | the coredump summary: `zc:<reason>,<task>,<pc>` and the backtrace PCs in `m:` over one or two frames -- `tools/xprs_bt.sh <board> <ver> <pcs>` resolves them against the ELF the push kept |
 | `cmd:zlog` | the log, paged like `cmd:history` (25.2.1): `202`, then one line per frame as `code:206 m:`, newest first, then `200` (dry) or `206` (more: ask again with `until:` at the oldest stamp). `since:`/`until:` bound the window, `zq:<word>` filters, `zl:last` reads the words that survived the last crash |
+| `cmd:zcaps` | `zd:` items: the commands answered, `store=limit`, `store=clear`, `api=1` |
+| `cmd:znet` | `zd:` items: `ip=<kind>/<iface>/<address>/<prefix>` per address (esp_netif: `wifi`, `hotspot`, `cable`), `wifi=<ssid>`, `ap=<ssid>`, `port=web/80` (or `none=1`) |
+| `cmd:zstore` | `zd:` items: `vol=flash/<total>/<free>` (`sd` when the archive is on a card), `limit=`, `mine=`, `others=`, `mail=` (rows/bytes), `fit=`. Counting reads every record (a minute or two on the C3's flash), so it answers `202` first and the items when done. `zd:limit=<MB>` sets the archive's budget (`index_kb`, decimals allowed: a C3 has 0.6 MB to give), `zd:clear=others` empties the archive of other people's records, then counts |
+| `cmd:zrestart` | `202`, then a restart four seconds later; the same command heard again, even after the reboot, is answered and not acted on |
+
+The last four are the owner's station API, whose contract is
+[`station-api.md`](station-api.md): every kind of station answers them the
+same way, and the Devices wapp is the client. Answers are items in the
+private `zd:` key (`common/xprs_diag/xz.c`, host-tested by
+`test_xz_host.sh`), paged as whole items, `206` on every page but the
+last `200`. A one-frame answer is not metered, like `zdiag`; one of
+several pages is metered and paced like `zlog`.
+
+What a board means by the store's kinds (`xprsindex_tally_step`): *mine*
+is what the station or one of its owners wrote, of a kind a person writes
+(message, post, event, place...); *mail* is every record with `d:`;
+*others* is the rest of what somebody else wrote, less identities and
+standing alerts. `limit=` is the whole archive's budget -- a board has
+one budget, not a strangers' quota -- but what fills it is let go first:
+the owners' records are carried forward by eviction like declared mail,
+and a clear deletes only *others*. Boards follow nobody, so there is no
+`followed=`, and no `files=`.
 
 Every ask goes through `xauth_check` exactly like `cmd:update`: direct
 (no `via:`), signed by a listed owner, inside its 300 s window, and a

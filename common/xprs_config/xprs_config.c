@@ -67,6 +67,9 @@ static cfg_entry_t s_cfg[] = {
      * its budgets across the update. */
     { "index_always_on", NULL, 0, false },
     { "index_super", NULL, 0, false },
+    /* The owner's limit on the archive, in KB (cmd:zstore zd:limit=,
+     * docs/station-api.md). Empty: the board's own budget. */
+    { "index_kb",  NULL, 0, false },
     /* Archivers this station pulls from by name, comma separated. Discovery
      * from a `serve:archive` beacon covers whoever is in earshot; this covers
      * the one on the far side of a hub, which a board will never hear a
@@ -444,7 +447,10 @@ int xcfg_ini_render(char *buf, size_t cap)
         "\n"
         "[archiver]\n"
         "; Keep every packet heard, answer cmd:history, hold mail.\n"
+        "; limit_kb: the most the archive keeps, in KB; empty is what this\n"
+        "; board and its volume give it. Other people's records go first.\n"
         "enabled = %s\n"
+        "limit_kb = %s\n"
         "\n"
         "[share]\n"
         "; This browser editor itself.\n"
@@ -541,6 +547,7 @@ int xcfg_ini_render(char *buf, size_t cap)
         xcfg_get("mc_advert_min", ""),
         xcfg_get_bool("igate_on", true) ? "yes" : "no",
         xcfg_get_bool("index_on", true) ? "yes" : "no",
+        xcfg_get("index_kb", ""),
         xcfg_get_bool("share_on", false) ? "yes" : "no",
         xcfg_get_bool("ap_on", true) ? "yes" : "no",
         xcfg_get("ap_ssid", ""),
@@ -580,6 +587,7 @@ static const struct { const char *sec, *ini, *key; } s_ini_map[] = {
     { "igate",   "enabled",  "igate_on" },
     { "archiver", "enabled",  "index_on" },
     { "archiver", "always_on", "index_always_on" },
+    { "archiver", "limit_kb", "index_kb" },
     { "archiver", "archivers", "archivers" },
     /* The names these two had before 12.9.4's qualities replaced the word
      * `super`. Kept so an existing xprs.ini keeps working. */

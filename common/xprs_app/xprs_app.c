@@ -7889,6 +7889,159 @@ static uint64_t s_idx_budget;
 
 static xprsidx_t *idx_open(void);
 
+/* The most the archive may be given on this volume: four fifths of it, as
+ * xprsindex_budget says, and never past its ceiling. What an owner's limit
+ * (cmd:zstore zd:limit=) is checked against. */
+static uint64_t idx_budget_max(void)
+{
+    uint64_t m = xprsindex_budget("/idx", UINT64_MAX, false);
+    if (m == UINT64_MAX) return 0;                   /* the volume is not there */
+    return m < XPRSIDX_BUDGET_MAX ? m : XPRSIDX_BUDGET_MAX;
+}
+
+/* The archive's budget: what the board and the volume give it
+ * (xprsindex_budget), or the owner's own limit when one is set: `index_kb`,
+ * in KB, which cmd:zstore zd:limit= writes and `cfg set index_kb` too. */
+static uint64_t idx_budget_now(void)
+{
+    uint64_t b = xprsindex_budget("/idx", s_idx_base,
+                                  xcfg_get_bool("index_always_on",
+                                      xcfg_get_bool("index_super", false)));
+    uint64_t kb = strtoull(xcfg_get("index_kb", ""), NULL, 10);
+    if (kb) {
+        uint64_t max = idx_budget_max();
+        b = kb * 1024u;
+        if (max && b > max) b = max;
+    }
+    return b;
+}
+
+/* Mine, for the archive (xprsindex_set_mine): this station and its owners.
+ * RAM only -- the allow-list is the config cache. */
+static bool idx_is_ours(const char *from)
+{
+    return is_self(from) || xauth_is_owner(from);
+}
+
+/* ── The owner's station API, this board's half (docs/station-api.md) ────
+ * xprs_diag answers zcaps and znet and pages everything; what only this
+ * file knows -- the web port, the store, the restart -- is here. */
+
+static void zapi_net_more(xz_t *z)
+{
+    /* The page and the API, on the one httpd (xprs_api.c). Reticulum is
+     * dialled out to a hub, never listened for, so there is no rns port. */
+    if (xprs_api_httpd()) {
+        xz_item(z, "port");
+        xz_part(z, "web");
+        xz_num(z, 80);
+        xz_close(z);
+    }
+}
+
+static void zapi_restart(void)
+{
+    /* The path cmd:set's new key takes: the 202 gets four seconds to leave. */
+    s_rekey_at_ms = now_ms() + 4000;
+    s_restart_why = "cmd:zrestart";
+    s_rekey_reboot = true;
+}
+
+static void zapi_vol(xz_t *z, const char *name, const char *mount)
+{
+    uint64_t total = 0, freeb = 0;
+    if (esp_vfs_fat_info(mount, &total, &freeb) != ESP_OK || !total) return;
+    xz_item(z, "vol");
+    xz_part(z, name);
+    xz_num(z, total);
+    xz_num(z, freeb);
+    xz_close(z);
+}
+
+static void zapi_rows(xz_t *z, const char *name, uint32_t n, uint64_t b)
+{
+    xz_item(z, name);
+    xz_num(z, n);
+    xz_num(z, b);
+    xz_close(z);
+}
+
+/* MB as an owner reads it: whole above ten, one decimal below (a C3's
+ * whole volume is 0.8 MB). */
+static void zapi_mb(char *out, size_t cap, uint64_t bytes)
+{
+    uint64_t tenths = bytes * 10u / (1024u * 1024u);
+    if (tenths >= 100) snprintf(out, cap, "%llu", (unsigned long long)(tenths / 10));
+    else snprintf(out, cap, "%u.%u", (unsigned)(tenths / 10), (unsigned)(tenths % 10));
+}
+
+/* cmd:zstore (xdiag_cfg_t.zstore). Runs on idx_task, the store's owner. */
+static int zapi_store(const char *zd, int step, xz_t *z, char *m, int mcap)
+{
+    static xprsidx_tally_t tally;
+    static bool clearing;
+    xprsidx_t *st = s_idx_none ? NULL : s_index;
+    if (step == 0) {
+        char v[16], c[16];
+        bool want_limit = xz_get(zd, "limit", v, sizeof v);
+        bool want_clear = xz_get(zd, "clear", c, sizeof c);   /* "others": xprs_diag checked */
+        if ((want_limit || want_clear) && !st) {
+            snprintf(m, mcap, "the archiver is off here");
+            return 501;
+        }
+        if (want_limit) {
+            char *end = NULL;
+            double mb = strtod(v, &end);
+            uint64_t max = idx_budget_max();
+            if (!v[0] || !end || *end || !(mb > 0)) {
+                snprintf(m, mcap, "limit is in MB, more than 0");
+                return 400;
+            }
+            uint64_t bytes = (uint64_t)(mb * 1024.0 * 1024.0);
+            if (!max || bytes > max) {
+                char mx[16];
+                zapi_mb(mx, sizeof mx, max);
+                snprintf(m, mcap, "at most %s MB", mx);
+                return 400;
+            }
+            char kb[24];
+            snprintf(kb, sizeof kb, "%llu", (unsigned long long)((bytes + 1023u) / 1024u));
+            xcfg_set("index_kb", kb);
+            s_idx_budget = idx_budget_now();
+            xprsindex_set_max_bytes(st, s_idx_budget);
+            ESP_LOGW(TAG, "cmd:zstore: archive limit now %llu bytes",
+                     (unsigned long long)s_idx_budget);
+        }
+        clearing = false;
+        if (want_clear) {
+            xprsindex_clear_others(st);       /* false: one already running */
+            clearing = true;
+            ESP_LOGW(TAG, "cmd:zstore: clearing other people's records");
+        }
+        memset(&tally, 0, sizeof tally);
+        if (clearing) return 202;
+    }
+    if (clearing && xprsindex_clearing(st)) return 202;
+    /* The count reads every record: on the C3's flash that is ~100 ms a
+     * record, a minute or two for a full store. So the asker hears 202
+     * (taken) at once, and the items when the count is done. */
+    if (st && !xprsindex_tally_step(st, &tally, 48)) return 202;
+
+    zapi_vol(z, s_idx_own_flash ? "flash" : "sd", "/idx");
+    if (s_idx_own_flash) zapi_vol(z, "sd", "/sdcard");
+    if (!st) return 200;
+    xz_putn(z, "limit", s_idx_budget);
+    zapi_rows(z, "mine", tally.mine_n, tally.mine_b);
+    zapi_rows(z, "others", tally.others_n, tally.others_b);
+    zapi_rows(z, "mail", tally.mail_n, tally.mail_b);
+    xprsidx_stats_t xs;
+    xprsindex_stats(st, &xs);
+    uint64_t room = s_idx_budget > xs.used_bytes ? s_idx_budget - xs.used_bytes : 0;
+    if (xs.total_bytes && xs.free_bytes < room) room = xs.free_bytes;
+    xz_putn(z, "fit", room / 400u);
+    return 200;
+}
+
 void xapp_storage_own_flash(void)
 {
     s_idx_own_flash = true;
@@ -8086,9 +8239,7 @@ static void idx_rescue_and_format(void)
  * thousand on a card. A store already there keeps the size it was made with. */
 static xprsidx_t *idx_open(void)
 {
-    uint64_t budget = xprsindex_budget("/idx", s_idx_base,
-                                       xcfg_get_bool("index_always_on",
-                                           xcfg_get_bool("index_super", false)));
+    uint64_t budget = idx_budget_now();
     xprsidx_t *st = xprsindex_open2("/idx/xprs", xprsindex_seg_records(budget));
     xprsindex_set_lora_local(st, xcfg_get_bool("lora_local", false));
     return st;
@@ -9117,13 +9268,12 @@ static void idx_task(void *arg)
         s_index = idx_open();
         if (damaged) idx_rescue_and_format();
         xprsindex_set_own(s_index, s_call);
+        xprsindex_set_mine(s_index, idx_is_ours);
         /* The FAT partition is ~11 MB here; leave room for the log + stats.
          * An always-on station sizes to the volume instead -- which on a board whose
          * archive is internal flash is barely more, and that IS the finding:
          * this board can serve the role, but not that depth. */
-        s_idx_budget = xprsindex_budget("/idx", s_idx_base,
-                                        xcfg_get_bool("index_always_on",
-                                            xcfg_get_bool("index_super", false)));
+        s_idx_budget = idx_budget_now();
         xprsindex_set_max_bytes(s_index, s_idx_budget);
         if (!s_goss) {
             /* Beside the archive, in a directory that already exists:
@@ -10237,13 +10387,12 @@ named_done:
             }
             if (!s_idx_none) s_index = idx_open();
         xprsindex_set_own(s_index, s_call);
+        xprsindex_set_mine(s_index, idx_is_ours);
         /* The FAT partition is ~11 MB here; leave room for the log + stats.
          * An always-on station sizes to the volume instead -- which on a board whose
          * archive is internal flash is barely more, and that IS the finding:
          * this board can serve the role, but not that depth. */
-        s_idx_budget = xprsindex_budget("/idx", s_idx_base,
-                                        xcfg_get_bool("index_always_on",
-                                            xcfg_get_bool("index_super", false)));
+        s_idx_budget = idx_budget_now();
         xprsindex_set_max_bytes(s_index, s_idx_budget);
         if (!s_goss) {
             /* Beside the archive, in a directory that already exists:
@@ -11872,6 +12021,11 @@ void xapp_run(const xapp_board_t *board)
         dc.epoch_now = xst_epoch_now;
         dc.budget = hist_budget;
         dc.budget_record = hist_record;
+        dc.znet_more = zapi_net_more;
+        dc.zstore = zapi_store;
+        dc.zstore_limit = true;
+        dc.zstore_clear = true;
+        dc.restart = zapi_restart;
         xdiag_init(&dc);
     }
     /* Did the bootloader put us back? Then the update that asked for this

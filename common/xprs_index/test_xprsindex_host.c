@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "xprsindex.h"
@@ -2021,6 +2022,114 @@ static void test_says_what_became_of_it(const char *dir)
     xprsindex_close(st);
 }
 
+/* ── the owner's view: tally, clear, and what a limit spares ─────────────── */
+
+static bool owner_is(const char *from)
+{
+    return from && strncasecmp(from, "X1OWN", 5) == 0;
+}
+
+static void tally_all(xprsidx_t *st, xprsidx_tally_t *t)
+{
+    memset(t, 0, sizeof *t);
+    int guard = 0;
+    while (!xprsindex_tally_step(st, t, 50) && guard++ < 100000) {}
+}
+
+static int count_from(xprsidx_t *st, const char *from)
+{
+    xprsidx_query_t q = { .type = -1, .from = from, .limit = 5000, .trusted = true };
+    collect_t c = { 0 };
+    return (int)xprsindex_query(st, &q, collect, &c);
+}
+
+static void add_str(xprsidx_t *st, const char *w)
+{
+    xprsindex_add(st, w, (int)strlen(w), 0, false, 0);
+}
+
+static void test_clear_spares_ours_and_mail(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    CHECK(xprsindex_ready(st), "store did not open");
+    xprsindex_set_own(st, "X3ARC1");
+    xprsindex_set_verifier(st, trust_all_verify);
+    xprsindex_set_mine(st, owner_is);
+
+    char w[300];
+    add_str(st, "t:message f:X1OWN m:the owner speaks ts:" TS_2026);
+    add_str(st, "t:message f:X3ARC1 m:the station speaks ts:" TS_2026);
+    add_str(st, "t:message f:X1QZ3N d:X1WHO m:held for someone away ts:" TS_2026);
+    add_str(st, "t:identity f:X1SP01 k:npub1abc ts:" TS_2026);
+    add_str(st, "t:status f:X3ARC1 m:the station's own beacon ts:" TS_2026);
+    for (int i = 0; i < 700; i++) {               /* three segments of spool */
+        snprintf(w, sizeof w, "t:info f:X1SP%02d ts:" TS_2026 " m:spool %d", i % 50, i);
+        add_str(st, w);
+    }
+    add_str(st, "t:message f:X1OWN-7 m:the owner again, last ts:" TS_2026);
+
+    xprsidx_tally_t t;
+    tally_all(st, &t);
+    CHECK(t.mine_n == 3, "mine %u, wanted 3", (unsigned)t.mine_n);
+    CHECK(t.mail_n == 1, "mail %u, wanted 1", (unsigned)t.mail_n);
+    CHECK(t.others_n == 700, "others %u, wanted 700", (unsigned)t.others_n);
+    CHECK(t.mine_b > 3 * 56 && t.others_b > 700u * 56u, "bytes not counted");
+
+    CHECK(!xprsindex_clearing(st), "clearing before asked");
+    CHECK(xprsindex_clear_others(st), "clear refused");
+    CHECK(!xprsindex_clearing(st), "host clear did not finish");
+    tally_all(st, &t);
+    CHECK(t.others_n == 0, "others left after a clear: %u", (unsigned)t.others_n);
+    CHECK(t.mine_n == 3, "a clear took the owners' records: %u left", (unsigned)t.mine_n);
+    CHECK(t.mail_n == 1, "a clear took held mail: %u left", (unsigned)t.mail_n);
+    CHECK(count_from(st, "X1SP01") == 1, "a clear took an identity");
+    CHECK(count_from(st, "X3ARC1") == 2, "a clear took the station's own records");
+    CHECK(count_from(st, "X1SP02") == 0, "spool outlived the clear");
+
+    /* The store goes on: new records are numbered past the clear. */
+    add_str(st, "t:info f:X1NEW m:after the clear ts:" TS_2026);
+    CHECK(count_from(st, "X1NEW") == 1, "a record after the clear was lost");
+    xprsindex_close(st);
+
+    /* And across a reopen, nothing comes back and nothing is lost. */
+    st = xprsindex_open2(dir, 256);
+    xprsindex_set_own(st, "X3ARC1");
+    xprsindex_set_mine(st, owner_is);
+    tally_all(st, &t);
+    CHECK(t.others_n == 1 && t.mine_n == 3 && t.mail_n == 1,
+          "after reopen: mine %u mail %u others %u", (unsigned)t.mine_n,
+          (unsigned)t.mail_n, (unsigned)t.others_n);
+    xprsindex_close(st);
+}
+
+static void test_limit_spares_the_owners(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    CHECK(xprsindex_ready(st), "store did not open");
+    xprsindex_set_own(st, "X3ARC1");
+    xprsindex_set_verifier(st, trust_all_verify);
+    xprsindex_set_mine(st, owner_is);
+    add_str(st, "t:message f:X1OWN m:oldest thing in the store ts:" TS_2025);
+    char w[300];
+    for (int i = 0; i < 1500; i++) {
+        snprintf(w, sizeof w, "t:info f:X1SP%02d ts:" TS_2026 " m:spool filler number %d",
+                 i % 50, i);
+        add_str(st, w);
+    }
+    xprsindex_set_max_bytes(st, 60u * 1024u);
+    CHECK(xprsindex_max_bytes(st) == 60u * 1024u, "budget not kept");
+    add_str(st, "t:info f:X1LAST m:the drop ts:" TS_2026);
+    xprsidx_stats_t xs;
+    xprsindex_stats(st, &xs);
+    CHECK(xs.used_bytes <= 60u * 1024u, "store did not shrink: %llu",
+          (unsigned long long)xs.used_bytes);
+    CHECK(count_from(st, "X1OWN") == 1, "a lower limit evicted the owner's message");
+    CHECK(count_from(st, "X1SP00") < 30, "the spool was not what paid");
+    xprsindex_close(st);
+}
+
 int main(void)
 {
     const char *dir = "/tmp/xprsidx_test";
@@ -2068,6 +2177,8 @@ int main(void)
     test_mail_is_kept_once(dir);
     test_chat_kinds_from_tails(dir);
     test_out_of_range_is_marked(dir);
+    test_clear_spares_ours_and_mail(dir);
+    test_limit_spares_the_owners(dir);
     rm_rf(dir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

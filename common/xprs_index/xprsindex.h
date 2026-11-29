@@ -432,6 +432,58 @@ bool xprsindex_left_take(xprsidx_t *st, char *id, int id_cap, char *from, int fr
  * and class 2 (custody) survive, the spool goes first, and nothing
  * outlives its own `until:`. */
 void xprsindex_set_max_bytes(xprsidx_t *st, uint64_t bytes);
+/** The budget set above (0 = none). */
+uint64_t xprsindex_max_bytes(const xprsidx_t *st);
+
+/* ── The owner's view of the store (docs/station-api.md, cmd:zstore) ──────
+ *
+ * Three kinds of record, as the owner sees them:
+ *   mine    what the station itself or one of its owners wrote, of a kind a
+ *           person writes (a message, a post, an event, a place...);
+ *   mail    a record with `d:`: held for somebody who is away;
+ *   others  everything else somebody else wrote that the station keeps for
+ *           the network, except identities and standing alerts.
+ * Records that are none of these (identities, alerts, the station's own
+ * beacons and answers) are counted nowhere and never cleared.
+ */
+
+/** Who the owners are: true when @p from (any form of the callsign) is one
+ *  of them. Called on the writer task with the store locked, so it must be
+ *  RAM only. The station's own callsign (xprsindex_set_own) is mine without
+ *  asking. With none set, only the station's own records are mine.
+ *
+ *  Mine is never evicted to make room: the oldest segment carries it
+ *  forward, like declared mail. */
+void xprsindex_set_mine(xprsidx_t *st, bool (*mine)(const char *from));
+
+/** Rows and bytes of each kind, gathered a few records at a time. */
+typedef struct {
+    uint32_t cursor;            /* next index to read */
+    uint32_t end;               /* where the walk stops: the store's end when it began */
+    bool     started;           /* false: the first call starts the walk */
+    uint32_t mine_n, mail_n, others_n;
+    uint64_t mine_b, mail_b, others_b;
+} xprsidx_tally_t;
+
+/**
+ * Count up to @p max records into @p t (zeroed by the caller before the
+ * first call). The store is locked a few records at a time, never for the
+ * whole walk. @return true when the walk is complete.
+ */
+bool xprsindex_tally_step(xprsidx_t *st, xprsidx_tally_t *t, uint32_t max);
+
+/**
+ * Delete the `others` kind (above), everything heard up to now: the writer
+ * task retires every segment that holds records older than this call,
+ * carrying mine, mail, identities and alerts forward, the same way
+ * eviction carries mail. The segment being written is closed first, so it
+ * is retired too. @return false when there is no store or a clear is
+ * already running.
+ */
+bool xprsindex_clear_others(xprsidx_t *st);
+
+/** True while a clear asked for above is still retiring segments. */
+bool xprsindex_clearing(const xprsidx_t *st);
 
 /** The newest stored packet's own ts: (epoch seconds), 0 when empty. */
 uint32_t xprsindex_newest_ts(const xprsidx_t *st);

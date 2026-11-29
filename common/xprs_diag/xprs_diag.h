@@ -19,6 +19,17 @@
  *                     since:/until: narrow the window, zq: filters, zl:last
  *                     reads the words that survived the last crash
  *
+ * And the owner's station API (docs/station-api.md), answered in `zd:`
+ * items (xz.h), paged 206...200 when they do not fit one frame:
+ *
+ *   cmd:zcaps         which of these this station answers
+ *   cmd:znet          its addresses, networks and ports
+ *   cmd:zstore        its volumes and what its store holds (202, then the
+ *                     items: counting takes a while); zd:limit=<MB> sets
+ *                     the archive's budget, zd:clear=others empties it of
+ *                     other people's records
+ *   cmd:zrestart      202, then a restart, acted on once even across it
+ *
  * Every ask goes through xauth_check (25.4): direct, signed, on the allow
  * list, inside its 300 s window, idempotent. Pages share the history budget
  * (31.2) and are paced per bearer, so a LoRa node cannot be asked into
@@ -34,6 +45,7 @@
 #include <stdint.h>
 
 #include "xprs.h"
+#include "xz.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,7 +69,31 @@ typedef struct {
     void (*budget_record)(const char *from, uint32_t now_s);
     /** Hook esp_log ourselves (boards without their own vprintf hook). */
     bool hook_log;
+
+    /* ── The owner's station API (docs/station-api.md) ─────────────────
+     * cmd:zcaps and cmd:znet are answered here from esp_netif and the WiFi
+     * driver; the board adds what only it knows. Each NULL leaves its part
+     * out, and zcaps says only what is answered. */
+    /** Append the board's own znet items (`port=web/80`...) with xz_put. */
+    void (*znet_more)(xz_t *z);
+    /**
+     * cmd:zstore. [zd] is the command's zd: ("" for a plain ask), [step]
+     * counts the calls for this one ask from 0. Fill [z] and return 200;
+     * or XDIAG_WORKING to be called again next tick (nothing aired); or 202
+     * to have `202` aired once and be called again; or 400/500/501 with the
+     * reason in [m]. Runs on the pump's task.
+     */
+    int  (*zstore)(const char *zd, int step, xz_t *z, char *m, int mcap);
+    /** Whether zstore takes `zd:limit=` / `zd:clear=others` here (what
+     *  zcaps says as store=limit / store=clear). */
+    bool zstore_limit, zstore_clear;
+    /** Restart the station (cmd:zrestart), after the 202 has gone. NULL:
+     *  answered 501. */
+    void (*restart)(void);
 } xdiag_cfg_t;
+
+/** A zstore callback's "not yet, call me again". */
+#define XDIAG_WORKING 1
 
 /** Reads the reset reason, validates the last-words ring, installs the
  *  log hook when asked. Call once, after xcfg_init(), before the bearers. */

@@ -217,6 +217,23 @@ reuse potential.
   signal, not only the frames that become a translation. A new bridge (or
   any other listener that learns of a station without an XPRS wire) should
   report sightings this way rather than through a fake wire.
+- **`xz_t` / `xz_item` `xz_part` `xz_num` `xz_put` / `xz_get` / `xz_page`
+  (`common/xprs_diag/xz.c`)** -- the `zd:` key of the owner's station API
+  (docs/station-api.md): a builder that percent-encodes each part and takes
+  an item back whole when it does not fit, the reader for a command's
+  arguments, and the pager that cuts an item list into frames of whole
+  items. Any new answer of `name=value/value` items, and any new page of
+  them, goes through these; `zanswer()` in xprs_diag.c sends a filled list
+  as 206...200 frames, metered when it is more than one.
+- **`xprsindex_tally_step` / `xprsindex_clear_others` and `xi_kind_of`
+  (`xprs_index`)** -- the store as an owner sees it: mine, mail, others.
+  The kind is decided in one place (`xi_kind_of`), which eviction, the
+  tally and the clear all use; a new "what may go" rule belongs there.
+  The tally walks a few records a lock, never the whole store at once.
+- **`idx_budget_now()` / `idx_budget_max()` in `xprs_app.c`** -- the
+  archive's budget, with the owner's `index_kb` limit applied; every
+  place that sizes or caps the archive calls it rather than
+  `xprsindex_budget` directly.
 
 ## Reticulum beyond single packets
 

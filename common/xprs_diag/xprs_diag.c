@@ -25,6 +25,8 @@
  * it, and hiding the include there would break the build on the first board
  * that ships without coredump-to-flash. */
 #include "esp_task_wdt.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
 
 #if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
 #include "esp_core_dump.h"
@@ -551,7 +553,10 @@ have:
 
 /* ── The parked ask ─────────────────────────────────────────────────────── */
 
-enum { XD_NONE = 0, XD_DIAG, XD_CORE, XD_LOG };
+enum { XD_NONE = 0, XD_DIAG, XD_CORE, XD_LOG,
+       /* The owner's station API (docs/station-api.md); XD_ZPAGE is not a
+        * command but the paging of their answers. */
+       XD_CAPS, XD_NET, XD_STORE, XD_RESTART, XD_ZPAGE };
 
 static struct {
     volatile bool pending;
@@ -575,6 +580,10 @@ static int cmd_code(const char *cmd)
     if (strcmp(cmd, "zdiag") == 0) return XD_DIAG;
     if (strcmp(cmd, "zcore") == 0) return XD_CORE;
     if (strcmp(cmd, "zlog") == 0)  return XD_LOG;
+    if (strcmp(cmd, "zcaps") == 0) return XD_CAPS;
+    if (strcmp(cmd, "znet") == 0)  return XD_NET;
+    if (strcmp(cmd, "zstore") == 0) return XD_STORE;
+    if (strcmp(cmd, "zrestart") == 0) return XD_RESTART;
     return XD_NONE;
 }
 
@@ -619,6 +628,14 @@ bool xdiag_park_parsed(const xprs_t *p, const char *wire, int len,
     if (!xprs_get_str(p, "cmd", cmd, sizeof cmd) || cmd[0] != 'z') return false;
     if (cmd_code(cmd) == XD_NONE) return false;
     if (!addressed_to_us(p)) return false;
+    /* A relayed copy (via:) can never be acted on -- the gate wants the ask
+     * direct -- and parked first it took the one slot from the direct copy
+     * landing a moment later: a station on the LAN that relays everything
+     * (a server, a phone) made asks go unanswered at random. */
+    {
+        int vlen = 0;
+        if (xprs_get(p, "via", &vlen)) return false;
+    }
     if (s_ask.pending) {
         /* The same ask on a second bearer: a gateway airs on everything it
          * has, so one command arrives two or three times. Answer on the
@@ -657,6 +674,8 @@ static struct {
     int      src;
     uint32_t since, until;
     char     zq[24];
+    /* the station API: where the next page starts in s_zitems */
+    int      zpos;
 } s_pg;
 
 /* Pacing per bearer (31.4): the history replay's 1.5 s on the fast ones;
@@ -781,10 +800,17 @@ static void page_done(int code)
     s_pg.active = false;
 }
 
+static bool zpage_send(void);
+
 static void page_step(uint32_t now_ms)
 {
     if (!s_pg.active || (int32_t)(now_ms - s_pg.next_due) < 0) return;
     s_pg.next_due = now_ms + s_pg.spacing_ms;
+
+    if (s_pg.cmd == XD_ZPAGE) {
+        if (!zpage_send()) s_pg.active = false;
+        return;
+    }
 
     if (s_pg.cmd == XD_CORE) {
         /* Frame 2: the rest of the backtrace, or just the close. */
@@ -898,6 +924,335 @@ static void answer_zlog(const xprs_t *p, const char *from, const char *bearer,
     xauth_remember(id, 202);
 }
 
+
+/* ── The owner's station API (docs/station-api.md) ──────────────────────
+ *
+ * cmd:zcaps, cmd:znet, cmd:zstore and cmd:zrestart, behind the same gate,
+ * the same one-at-a-time rule and the same pacing as the asks above. Their
+ * answers are items in the private `zd:` key (xz.h); what does not fit one
+ * packet goes as several, whole items each, `206` on all but the last
+ * `200`. A one-packet answer costs what zdiag does and is not metered; an
+ * answer of several pages is metered like a zlog.
+ */
+
+/* The items of the answer being paged. Allocated for the answer, freed
+ * when its last page has gone: ~700 bytes this station needs a few times
+ * an hour. */
+#define XD_ZITEMS 768
+static char *s_zitems;
+
+/* A zstore that takes time (a count of the store, a clear) is worked on
+ * tick by tick; nothing else is asked meanwhile. */
+static struct {
+    bool     working;
+    bool     act;           /* false: a repeat, answered without acting */
+    bool     said;          /* a 202 has been aired for it */
+    int      step;
+    uint32_t since_ms;
+    char     from[16], id[8], bearer[8];
+    char     zd[96];
+} s_zw;
+
+/* A restart survives itself: the id of the zrestart that was acted on is
+ * kept where a reboot cannot reach (RTC, like the last words), so the same
+ * command heard again after the reboot -- another bearer's copy, the
+ * client's retry -- is answered and not acted on twice. */
+#define XD_RST_MAGIC 0x58445253u   /* "XDRS" */
+static RTC_NOINIT_ATTR struct { uint32_t magic; char id[8]; } s_rst;
+
+static uint32_t s_restart_due;     /* 0, or when to call cfg.restart */
+
+/* The bytes a `zd:` page may have in a result to [to] answering [id]: the
+ * frame cap less the signature, the head air_result writes, " zd:". */
+static int zroom(const char *to, const char *id)
+{
+    char ts[24];
+    ts_now(ts, sizeof ts);
+    int head = snprintf(NULL, 0, "t:result f:%s d:%s%s%s r:%s code:%d",
+                        s_cfg.callsign, to, ts[0] ? " ts:" : "", ts[0] ? ts : "",
+                        id, 206);
+    return XD_WIRE_CAP - XD_SIG_BYTES - head - 4;
+}
+
+static void zfree(void)
+{
+    free(s_zitems);
+    s_zitems = NULL;
+}
+
+/* The next page of s_zitems to s_pg's asker. False when it was the last. */
+static bool zpage_send(void)
+{
+    if (!s_zitems) return false;
+    char page[XD_WIRE_CAP], f[XD_WIRE_CAP + 4];
+    int dropped = 0;
+    int n = xz_page(s_zitems, &s_pg.zpos, zroom(s_pg.from, s_pg.id), page,
+                    sizeof page, &dropped);
+    if (dropped) ESP_LOGW(TAG, "zd: %d item(s) too long for a page, left out", dropped);
+    bool more = s_zitems[s_pg.zpos] != 0;
+    if (n > 0) snprintf(f, sizeof f, "zd:%s", page);
+    else f[0] = 0;
+    air_result(s_pg.from, s_pg.bearer, s_pg.id, more ? 206 : 200, f, NULL);
+    if (!more) zfree();
+    return more;
+}
+
+/* How many pages s_zitems makes for this asker. */
+static int zpages(const char *to, const char *id)
+{
+    char page[XD_WIRE_CAP];
+    int pos = 0, pages = 0, room = zroom(to, id);
+    while (xz_page(s_zitems, &pos, room, page, sizeof page, NULL) > 0) pages++;
+    return pages;
+}
+
+/* Send what is in s_zitems: the first page now, the rest paced. Several
+ * pages are metered (429 when over budget). Remembers the first code. */
+static void zanswer(const char *from, const char *bearer, const char *id,
+                    uint32_t now_ms, bool remember)
+{
+    int pages = zpages(from, id);
+    if (pages > 1) {
+        uint32_t now_s = s_cfg.epoch_now ? s_cfg.epoch_now() : 0;
+        if (!now_s) now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+        if (!page_budget(from, now_s)) {
+            zfree();
+            air_result(from, bearer, id, 429, NULL, "over budget, ask later");
+            if (remember) xauth_remember(id, 429);
+            return;
+        }
+        page_record(from, now_s);
+    }
+    s_pg.cmd = XD_ZPAGE;
+    s_pg.zpos = 0;
+    s_pg.sent = 0;
+    snprintf(s_pg.from, sizeof s_pg.from, "%s", from);
+    snprintf(s_pg.id, sizeof s_pg.id, "%s", id);
+    snprintf(s_pg.bearer, sizeof s_pg.bearer, "%s", bearer);
+    pace_for(bearer, &s_pg.page_max, &s_pg.spacing_ms);
+    s_pg.next_due = now_ms + s_pg.spacing_ms;
+    if (remember) xauth_remember(id, pages > 1 ? 206 : 200);
+    s_pg.active = zpage_send();
+}
+
+/* A fresh items buffer, or NULL (then 500 is the answer). */
+static bool zbegin(xz_t *z)
+{
+    zfree();
+    s_zitems = malloc(XD_ZITEMS);
+    if (!s_zitems) return false;
+    xz_init(z, s_zitems, XD_ZITEMS);
+    return true;
+}
+
+static void zcaps_items(xz_t *z)
+{
+    static const char *const always[] = { "zdiag", "zcore", "zlog", "zcaps", "znet" };
+    for (size_t i = 0; i < sizeof always / sizeof always[0]; i++)
+        xz_put(z, "cmd", always[i]);
+    if (s_cfg.zstore) xz_put(z, "cmd", "zstore");
+    if (s_cfg.restart) xz_put(z, "cmd", "zrestart");
+    if (s_cfg.zstore && s_cfg.zstore_limit) xz_put(z, "store", "limit");
+    if (s_cfg.zstore && s_cfg.zstore_clear) xz_put(z, "store", "clear");
+    xz_putn(z, "api", 1);
+}
+
+/* An interface's kind (station-api.md 3), from the key esp_netif gave it. */
+static const char *netif_kind(esp_netif_t *n)
+{
+    const char *key = esp_netif_get_ifkey(n);
+    if (!key) return "other";
+    if (strstr(key, "STA")) return "wifi";
+    if (strstr(key, "AP"))  return "hotspot";
+    if (strstr(key, "ETH")) return "cable";
+    if (strstr(key, "PPP")) return "cell";
+    return "other";
+}
+
+static int mask_bits(uint32_t m)
+{
+    int b = 0;
+    for (; m; m &= m - 1) b++;
+    return b;
+}
+
+/* Every address of every interface that is up. On the TCP/IP task, where
+ * walking the list is safe (esp_netif.h). */
+static esp_err_t znet_walk(void *ctx)
+{
+    xz_t *z = ctx;
+    int any = 0;
+    for (esp_netif_t *n = esp_netif_next_unsafe(NULL); n; n = esp_netif_next_unsafe(n)) {
+        if (!esp_netif_is_netif_up(n)) continue;
+        char ifname[8] = "";
+        esp_netif_get_netif_impl_name(n, ifname);
+        const char *kind = netif_kind(n);
+        esp_netif_ip_info_t ip;
+        if (esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr) {
+            char a[16];
+            esp_ip4addr_ntoa(&ip.ip, a, sizeof a);
+            xz_item(z, "ip");
+            xz_part(z, kind);
+            xz_part(z, ifname);
+            xz_part(z, a);
+            xz_num(z, (uint64_t)mask_bits(ip.netmask.addr));
+            xz_close(z);
+            any++;
+        }
+#if CONFIG_LWIP_IPV6
+        esp_ip6_addr_t v6[CONFIG_LWIP_IPV6_NUM_ADDRESSES];
+        int k = esp_netif_get_all_ip6(n, v6);
+        for (int i = 0; i < k; i++) {
+            char a[48];
+            snprintf(a, sizeof a, IPV6STR, IPV62STR(v6[i]));
+            xz_item(z, "ip");
+            xz_part(z, kind);
+            xz_part(z, ifname);
+            xz_part(z, a);
+            xz_num(z, 64);          /* SLAAC and link-local: always a /64 here */
+            xz_close(z);
+            any++;
+        }
+#endif
+    }
+    if (!any) xz_putn(z, "none", 1);
+    return ESP_OK;
+}
+
+static void znet_items(xz_t *z)
+{
+    esp_netif_tcpip_exec(znet_walk, z);
+    wifi_mode_t mode = WIFI_MODE_NULL;
+    if (esp_wifi_get_mode(&mode) != ESP_OK) mode = WIFI_MODE_NULL;
+    if (mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA) {
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.ssid[0]) {
+            char ssid[33];
+            snprintf(ssid, sizeof ssid, "%.32s", (const char *)ap.ssid);
+            xz_put(z, "wifi", ssid);
+        }
+    }
+    if (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) {
+        wifi_config_t c;
+        if (esp_wifi_get_config(WIFI_IF_AP, &c) == ESP_OK && c.ap.ssid[0]) {
+            char ssid[33];
+            int len = c.ap.ssid_len && c.ap.ssid_len <= 32 ? c.ap.ssid_len : 32;
+            snprintf(ssid, sizeof ssid, "%.*s", len, (const char *)c.ap.ssid);
+            xz_put(z, "ap", ssid);
+        }
+    }
+    if (s_cfg.znet_more) s_cfg.znet_more(z);
+}
+
+/* One tick of a zstore: ask the board, air what it says. */
+static void zstore_tick(uint32_t now_ms)
+{
+    xz_t z;
+    char m[64] = "";
+    if (!zbegin(&z)) {
+        s_zw.working = false;
+        air_result(s_zw.from, s_zw.bearer, s_zw.id, 500, NULL, "no memory");
+        if (s_zw.act && !s_zw.said) xauth_remember(s_zw.id, 500);
+        return;
+    }
+    int code = s_cfg.zstore(s_zw.act ? s_zw.zd : "", s_zw.step++, &z, m, sizeof m);
+    if (code == XDIAG_WORKING || code == 202) {
+        zfree();
+        if (code == 202 && !s_zw.said) {
+            s_zw.said = true;
+            air_result(s_zw.from, s_zw.bearer, s_zw.id, 202, NULL, NULL);
+            if (s_zw.act) xauth_remember(s_zw.id, 202);
+        }
+        if (now_ms - s_zw.since_ms > 15u * 60u * 1000u) {
+            s_zw.working = false;
+            air_result(s_zw.from, s_zw.bearer, s_zw.id, 500, NULL, "it is taking too long");
+        }
+        return;
+    }
+    s_zw.working = false;
+    if (code != 200) {
+        zfree();
+        air_result(s_zw.from, s_zw.bearer, s_zw.id, code, NULL, m[0] ? m : NULL);
+        if (s_zw.act && !s_zw.said) xauth_remember(s_zw.id, code);
+        return;
+    }
+    xz_done(&z);
+    zanswer(s_zw.from, s_zw.bearer, s_zw.id, now_ms, s_zw.act && !s_zw.said);
+}
+
+static bool zbusy(void)
+{
+    return s_pg.active || s_zw.working;
+}
+
+/* cmd:zcaps / znet / zstore / zrestart, gate passed and nothing else in
+ * flight. [act] is false for a repeat: answer, do nothing twice. */
+static void answer_zapi(const xprs_t *p, int c, const char *from,
+                        const char *bearer, const char *id, uint32_t now_ms,
+                        bool act)
+{
+    if (c == XD_RESTART) {
+        if (!s_cfg.restart) {
+            air_result(from, bearer, id, 501, NULL, "this station cannot restart itself");
+            if (act) xauth_remember(id, 501);
+            return;
+        }
+        bool again = s_rst.magic == XD_RST_MAGIC &&
+                     strncmp(s_rst.id, id, sizeof s_rst.id) == 0;
+        air_result(from, bearer, id, 202, NULL, NULL);
+        if (act) xauth_remember(id, 202);
+        if (!act || again) return;
+        s_rst.magic = XD_RST_MAGIC;
+        snprintf(s_rst.id, sizeof s_rst.id, "%s", id);
+        s_restart_due = now_ms ? now_ms : 1;
+        return;
+    }
+    if (c == XD_STORE) {
+        if (!s_cfg.zstore) {
+            air_result(from, bearer, id, 501, NULL, "no store here");
+            if (act) xauth_remember(id, 501);
+            return;
+        }
+        char zd[96] = "";
+        xprs_get_str(p, "zd", zd, sizeof zd);
+        static const char *const known[] = { "limit", "clear", NULL };
+        char bad[24], v[16];
+        const char *why = NULL;
+        char m[48];
+        if (xz_unknown(zd, known, bad, sizeof bad)) {
+            snprintf(m, sizeof m, "unknown %s", bad);
+            why = m;
+        } else if (xz_get(zd, "clear", v, sizeof v) && strcmp(v, "others") != 0) {
+            why = "clear=others is the only clear";
+        }
+        if (why) {
+            air_result(from, bearer, id, 400, NULL, why);
+            if (act) xauth_remember(id, 400);
+            return;
+        }
+        memset(&s_zw, 0, sizeof s_zw);
+        s_zw.working = true;
+        s_zw.act = act;
+        s_zw.since_ms = now_ms;
+        snprintf(s_zw.from, sizeof s_zw.from, "%s", from);
+        snprintf(s_zw.id, sizeof s_zw.id, "%s", id);
+        snprintf(s_zw.bearer, sizeof s_zw.bearer, "%s", bearer);
+        snprintf(s_zw.zd, sizeof s_zw.zd, "%s", zd);
+        zstore_tick(now_ms);
+        return;
+    }
+    xz_t z;
+    if (!zbegin(&z)) {
+        air_result(from, bearer, id, 500, NULL, "no memory");
+        if (act) xauth_remember(id, 500);
+        return;
+    }
+    if (c == XD_CAPS) zcaps_items(&z);
+    else              znet_items(&z);
+    xz_done(&z);
+    zanswer(from, bearer, id, now_ms, act);
+}
+
 /* A repeat is not a mistake: a gateway airs one ask on every bearer it
  * has, so the same command arrives two or three times and 25.4 says to
  * answer again without doing the work twice. Answering it with a bare
@@ -909,9 +1264,14 @@ static void answer_repeat(const xprs_t *p, const char *cmd, const char *from,
                           const char *bearer, const char *id, int prev,
                           uint32_t now_ms)
 {
-    (void)p; (void)now_ms;
-    if (cmd_code(cmd) == XD_DIAG) answer_zdiag(from, bearer, id);
-    else                          air_result(from, bearer, id, prev, NULL, NULL);
+    int c = cmd_code(cmd);
+    if (c == XD_DIAG) answer_zdiag(from, bearer, id);
+    /* The station API's asks are answered again, live, when nothing is in
+     * flight -- a zstore without acting on its zd: a second time; a
+     * zrestart only with its 202. */
+    else if (c >= XD_CAPS && c <= XD_RESTART && !zbusy())
+        answer_zapi(p, c, from, bearer, id, now_ms, false);
+    else air_result(from, bearer, id, prev, NULL, NULL);
 }
 
 /* ── The pump ───────────────────────────────────────────────────────────── */
@@ -936,12 +1296,14 @@ void xdiag_pump(uint32_t now_ms)
                 air_result(from, s_ask.bearer, id, 408, NULL, NULL);
             } else if (v == XAUTH_OK) {
                 int c = cmd_code(cmd);
-                if (s_pg.active) {
+                if (zbusy()) {
                     /* One page at a time on the channel, the history rule. */
                     air_result(from, s_ask.bearer, id, 429, NULL, "busy, ask again later");
                     xauth_remember(id, 429);
                 } else if (c == XD_DIAG) {
                     answer_zdiag(from, s_ask.bearer, id);
+                } else if (c >= XD_CAPS && c <= XD_RESTART) {
+                    answer_zapi(&p, c, from, s_ask.bearer, id, now_ms, true);
                 } else {
                     uint32_t now_s = s_cfg.epoch_now ? s_cfg.epoch_now() : 0;
                     if (!now_s) now_s = (uint32_t)(esp_timer_get_time() / 1000000);
@@ -959,6 +1321,12 @@ void xdiag_pump(uint32_t now_ms)
             }
             /* XAUTH_SILENT: nothing at all, deliberately (25.4). */
         }
+    }
+    if (s_zw.working) zstore_tick(now_ms);
+    if (s_restart_due && (int32_t)(now_ms - s_restart_due) >= 0) {
+        s_restart_due = 0;
+        ESP_LOGW(TAG, "cmd:zrestart: restarting");
+        s_cfg.restart();       /* the board lets the 202 leave first */
     }
     page_step(now_ms);
 }
