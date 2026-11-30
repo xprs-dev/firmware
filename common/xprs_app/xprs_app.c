@@ -10996,7 +10996,11 @@ static int api_lora_json(char *buf, size_t cap)
             "\"dm_rekeyed\":%lu,\"dm_not_here\":%lu,\"receipts\":%lu,"
             "\"key_asks\":%lu,\"pki_fail\":%lu,\"dropped\":%lu,"
             "\"no_clock\":%lu,\"settling\":%lu,\"stale\":%lu,\"dated\":%lu,"
-            "\"not_regional\":%lu,\"sender_capped\":%lu,\"nodeinfo_out\":%lu}",
+            "\"not_regional\":%lu,\"sender_capped\":%lu,\"nodeinfo_out\":%lu,"
+            /* Positions and telemetry into observations, one array to
+             * spare the 2 KB status buffer: out, capped, mqtt, stale,
+             * no_clock, settling, bad (docs/lora.md section 8). */
+            "\"obs\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu]}",
             (unsigned long)mt.rx_frames, (unsigned long)mt.rx_decoded,
             (unsigned long)mt.relayed, (unsigned long)mt.text_in,
             (unsigned long)mt.text_out, (unsigned long)mt.dm_acked,
@@ -11006,7 +11010,11 @@ static int api_lora_json(char *buf, size_t cap)
             (unsigned long)mt.no_clock, (unsigned long)mt.settling,
             (unsigned long)mt.stale, (unsigned long)mt.dated,
             (unsigned long)mt.not_regional, (unsigned long)mt.sender_capped,
-            (unsigned long)mt.nodeinfo_out);
+            (unsigned long)mt.nodeinfo_out,
+            (unsigned long)mt.obs, (unsigned long)mt.obs_capped,
+            (unsigned long)mt.obs_mqtt, (unsigned long)mt.obs_stale,
+            (unsigned long)mt.obs_no_clock, (unsigned long)mt.obs_settling,
+            (unsigned long)mt.obs_bad);
     /* Who is out there, by the name that network gave them: the counters
      * say how much crossed, this says with whom. Six is a status page, not
      * a node list. */

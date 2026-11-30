@@ -632,7 +632,9 @@ point of it.
 `"lora":{"mode":"meshtastic","region":"eu","freq_hz":869525000,"duty_ms":360000,`
 `"spent_ms":...,"free_ms":...,"reserve_ms":21000,"held":...,"deferred":...,`
 `"next_free_ms":...,"mt":{...},"survey":{...}}` -- `mt` is the Meshtastic
-bridge's counters and `mt_nodes` the names of up to six nodes it has heard,
+bridge's counters (its `obs` array counts Meshtastic positions and telemetry
+turned into observations: `[out, capped, mqtt, stale, no_clock, settling,
+bad]`, docs/lora.md section 8) and `mt_nodes` the names of up to six nodes it has heard,
 both present only while the running mode SERVES Meshtastic, which in `both`
 mode it does alongside MeshCore, so there a reader sees two bridges at once;
 `mc` and `mc_nodes` are the same for MeshCore; `both` is

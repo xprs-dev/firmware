@@ -166,6 +166,13 @@ typedef struct {
 /* A text older than this when it is aired carries the time it was written
  * in front, because a Meshtastic frame has no field for it. */
 #define MT_DATE_AGE_S     120u
+/* Positions and telemetry heard from a Meshtastic node become one
+ * observation of it at most this often, sooner only when it moved further
+ * than its position's accuracy (and never less than MT_OBS_MOVE_M); a part
+ * older than MT_OBS_FRESH_MS is left out of the next one. */
+#define MT_OBS_EVERY_MS   (15u * 60u * 1000u)
+#define MT_OBS_FRESH_MS   (MT_BCAST_FRESH_S * 1000u)
+#define MT_OBS_MOVE_M     100u
 /* Text bytes in one frame: 239 after the header, less the Data's own
  * fields (at most 17). */
 #define MT_TEXT_MAX       220
@@ -182,10 +189,38 @@ typedef struct {
     uint8_t  frame[MT_FRAME_MAX];
 } mt_txq_t;
 
+/* What a node last said about itself on Position and Telemetry, kept so
+ * the next observation can carry all of it (docs/lora.md section 8,
+ * "Positions and telemetry"). Compact units: tenths, millivolts, whole
+ * km/h and degrees; a value is there when its bit in *_has is set (a bit
+ * is cleared when the value is out of range). *_ms are 0 while that part
+ * was never heard. */
+typedef struct {
+    uint32_t pos_ms, dev_ms, env_ms;
+    uint32_t obs_ms;             /* last t:observation delivered for it */
+    int32_t  lat_i, lon_i;       /* degrees x 1e7, as the node sent them */
+    int32_t  sent_lat, sent_lon; /* what the last observation said; 0,0 = none */
+    uint32_t uptime_s;
+    int16_t  alt_m;
+    uint16_t dir_deg;
+    uint16_t volt_mv;
+    uint16_t busy10, tx10;       /* channel use and own airtime, % x 10 */
+    int16_t  temp10;             /* C x 10 */
+    uint16_t hum10, press10, wind10, rain1_10, rain24_10;
+    uint16_t wdir;
+    uint8_t  spd_kmh;
+    uint8_t  prec_bits;          /* precision_bits, 0 = the whole fix */
+    uint8_t  batt;               /* 0..100 */
+    uint8_t  pos_has, dev_has, env_has;  /* MT_POS_*, MT_DEV_*, MT_ENV_* */
+    bool     env_ever;           /* it has reported weather: a SENSOR is type:wx */
+} mt_obs_t;
+
 typedef struct {
     uint32_t num;
     uint32_t heard_ms;
     uint32_t identity_ms;        /* last t:identity delivered for it */
+    mt_obs_t obs;
+    uint8_t  role;               /* User.role from its NodeInfo */
     char     long_name[MT_LONG_NAME_MAX];
     char     short_name[MT_SHORT_NAME_MAX];
     bool     xprs;               /* a virtual node some bridge announced */
@@ -253,6 +288,12 @@ typedef struct {
     /* Broadcasts refused as not the Regional room's (9.11.3), and as one
      * sender's share of the hour spent. */
     uint32_t not_regional, sender_capped;
+    /* Position and Telemetry into t:observation: delivered; held back by
+     * the 15-minute rate (merged into the next); refused as from the
+     * internet (via_mqtt), as old news by their own time, for want of a
+     * clock or too soon after boot; and payloads that did not parse. */
+    uint32_t obs, obs_capped, obs_mqtt, obs_stale, obs_no_clock,
+             obs_settling, obs_bad;
 } mt_mesh_stats_t;
 
 typedef struct {

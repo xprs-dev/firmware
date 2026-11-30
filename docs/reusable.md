@@ -129,6 +129,23 @@ reuse potential.
   cap inside a shared budget. Duplicated verbatim in `mc_mesh.c` -- the two
   bridges' gate/share/stale logic is the first thing to lift into a shared
   `mesh_common` when a third network arrives.
+- **`mt_position_decode()` / `mt_telemetry_decode()` / `mt_track_deg()`** —
+  `common/xprs_meshtastic/mt_wire.c`. Meshtastic Position and Telemetry
+  (device + environment arms) from the public field numbers, presence bits
+  per field, unknown fields/arms skipped by wire type, truncation refused.
+  Any future Meshtastic reader (a status page, the app over a serial node)
+  uses these, not a second decoder. `pb_u32`/`pb_float` beside them read a
+  field whichever of varint/fixed32 it came as.
+- **Observation pieces without `%f` or libm** — `mt_mesh.c`: `put_dec()`
+  (a scaled integer written with N decimals, sign-correct), `round_div()`,
+  `tenths()` (float in range to x10, NaN refused), `put_dist()` (`730m`,
+  `8.5km`, rounded up), `put_dur()` (coarse `45min`/`26h`/`38day`),
+  `apart_m()` (Chebyshev metres with a cos polynomial), `prec_dec()`
+  (precision bits to the decimals a `pos:` may claim plus its `acc:`), and
+  `obs_add()` (append a piece only if it still fits the 250-byte budget,
+  priority = call order). The MeshCore bridge or any sensor wapp composing
+  `t:observation` in C should lift these into a shared helper rather than
+  copy them.
 - **The mirror gate** — `mt_mesh_on_xprs`: heard traffic crosses to another
   network only under a clock and after `MT_MIRROR_SETTLE_MS`, old news
   (`MT_*_FRESH_S`) is counted and said, not silently dropped. Pattern for any

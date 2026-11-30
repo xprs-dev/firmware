@@ -603,6 +603,74 @@ firmware answers a NodeInfo REQUEST from one node only once in 12 hours.
   old from new. Meshtastic's duplicate filter hides a repeat from its users
   (the ids are derived), but not from the channel.
 
+### Positions and telemetry (adopted 2026-11-30)
+
+A Meshtastic node's Position (portnum 3) and Telemetry (portnum 67)
+broadcasts become one unsigned `t:observation` of that node, one way only:
+nothing new is aired on LoRa for it, and no XPRS position or reading goes
+onto Meshtastic. The decoders (`mt_position_decode`, `mt_telemetry_decode`
+in `mt_wire.c`) are written from the public field numbers like the rest,
+skip every field and every telemetry arm they do not read by its wire type,
+and refuse a truncated or malformed payload without reading past it. The
+translation (`obs_in`/`obs_out` in `mt_mesh.c`) is shaped like a NodeInfo's
+identity (rule 8): unsigned, dated to the minute, `scope:regional`,
+`zmid:<from><id>` and `via:<bridge>`, delivered the same way.
+
+```
+t:observation f:MT0C39F654 ts:2026-11-30_17:42:00 scope:regional pos:38.7,-9.1 acc:8.5km alt:50m batt:87% volt:3.98V uptime:26h link:lora busy:12.3% txtime:1.5% type:digi zmid:0c39f654a1b2c3d4 via:X3AAAA
+```
+
+| Meshtastic | XPRS (spec 15.1-15.6) |
+|---|---|
+| Position latitude_i, longitude_i | `pos:`, to the decimals `precision_bits` allows (below) |
+| altitude | `alt:<m>m` |
+| ground_speed, ground_track | `spd:<n>km/h`, and `dir:<n>deg` only while it moves |
+| device battery_level | `batt:<n>%`; over 100 means external power and is left out |
+| voltage | `volt:<n.nn>V` |
+| channel_utilization, air_util_tx | `link:lora busy:<n.n>% txtime:<n.n>%` (15.6.1 wants `link:` with them) |
+| uptime_seconds | coarse `uptime:` (`45min`, `26h`, `38day`) |
+| environment temperature, humidity, pressure | `temp:<n.n>C hum:<n>% press:<n.n>hPa` |
+| wind speed, wind direction, rain 1 h / 24 h | `wind:<n.n>m/s wdir:<n>deg rain1:<n.n>mm rain24:<n.n>mm` |
+| NodeInfo role ROUTER, ROUTER_CLIENT, REPEATER, ROUTER_LATE | `type:digi` |
+| role TRACKER, TAK_TRACKER | `type:portable` |
+| role SENSOR, once it has reported weather | `type:wx` |
+
+Other telemetry arms (air quality, power, local stats, health, host) are
+skipped, as is a reading out of its sane range. `channel_utilization` is
+Meshtastic's short-window figure, not the hour 15.6 asks for; it is the
+nearest the node says.
+
+- **Never sharper than the sender chose.** A node that shares its position
+  with `precision_bits` 1-31 has cut it to a step of 2^(32-bits) x 1e-7
+  degree. `pos:` gets the most decimals whose unit is not finer than that
+  step (13 bits, a 5.8 km step: one decimal; 16 bits: two), and `acc:` the
+  radius the written value is good to, half the node's step plus half the
+  last decimal, rounded up (`8.5km`, `930m`). A whole fix (0 or 32 bits) is
+  written to four decimals, a normal satellite fix, without `acc:`, since
+  the node did not say one. A Position without a latitude, or 0,0, carries
+  no `pos:`.
+- **One observation per node per 15 minutes** (`MT_OBS_EVERY_MS`), sooner
+  only when the position moved further than its `acc:` (never less than
+  `MT_OBS_MOVE_M`, 100 m). What arrives in between is kept and merged into
+  the next one: the node table (`mt_obs_t` in `mt_node_t`) holds the last
+  position, device and environment readings of each node, and an
+  observation carries every part heard in the last 30 minutes. Held ones
+  count as `obs_capped`.
+- **250 bytes, in order of worth.** When everything does not fit, the
+  pieces go in this order and a piece that does not fit is left out: where
+  it is (`pos: acc: alt: spd: dir:`), `batt:`, the weather, `volt:`,
+  `uptime:`, the channel; `type:` and the tail always fit.
+- **Never translated:** a frame with `via_mqtt` set (it came from the
+  internet, from anywhere: `obs_mqtt`); a position or telemetry sent to one
+  node rather than broadcast; our own or another bridge's virtual nodes; a
+  payload whose own `time` is more than 30 minutes old (`obs_stale`); and
+  anything while the bridge has no clock or is in its first 20 s
+  (`obs_no_clock`, `obs_settling`, the mirror gate of "Time" below). A
+  payload that does not parse counts as `obs_bad`. Gated by the bridge flag
+  (`mt_bridge`), like every translation.
+- **Counted** in `/api/status` `lora.mt.obs` as one array, to spare the
+  2 KB status buffer: `[out, capped, mqtt, stale, no_clock, settling, bad]`.
+
 ### What crosses: the Regional room, and a share each
 
 The public channel is one valley's air, shared with everybody on it, so it
@@ -1212,6 +1280,12 @@ free heap was 7.9 KB and BLE advertising failed (`BLE_INIT: Malloc failed`).
 The pool was measured at 8.2 KB used and cut to 12 KB, which is what the
 board's `sdkconfig.defaults` now says. The defaults had said 6 while the
 generated `sdkconfig.heltec_v3` said 16, and the generated file is what built.
+
+**Positions and telemetry (2026-11-30)** grew each node-table row by the
+68-byte `mt_obs_t` (the last position, device and environment readings, in
+tenths and millivolts rather than floats): +816 bytes on a board without
+PSRAM (12 rows, internal heap, which the Heltec V3 can least spare: watch
+its minimum) and +1.6 KB in PSRAM on the others (24 rows).
 
 The curve work (X25519 for a DM or a NodeInfo, about 1.3 KB deep) runs only
 on the bearer task's tick, never on whichever task heard the packet.
@@ -1835,7 +1909,10 @@ changing the bridge.
 - The P1-Pro (nRF52, RadioLib) still runs SF7 and is deaf to the fleet. It
   needs `begin()` on LongFast, `xlc_aes_encrypt_block()` over CC310 or
   mbedtls's `aes.c`, and the component by symlink (`library.json` is there).
-- Positions and telemetry do not cross.
+- Positions and telemetry cross only one way, Meshtastic to XPRS (section
+  8, "Positions and telemetry"); an XPRS position is not aired on
+  Meshtastic, and MeshCore's adverts' positions and its telemetry do not
+  cross.
 - A Meshtastic phone app cannot connect to an XPRS station as its radio:
   that would mean implementing Meshtastic's phone API (the Bluetooth
   service, `FromRadio`/`ToRadio`) on the station.
@@ -1853,5 +1930,5 @@ changing the bridge.
   there is none at this bench. Both protocols' traffic in section 14 came from
   our own stations put on the shared channel, which tests the classifier but
   not the other firmware's behaviour.
-- Positions and telemetry do not cross in `both` mode either, for the same
-  reason they do not in the single-network modes.
+- In `both` mode Meshtastic positions and telemetry cross as in
+  `meshtastic` mode (the same bridge); MeshCore's do not.

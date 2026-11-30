@@ -55,6 +55,8 @@ extern "C" {
 #define MT_PORT_TEXT      1
 #define MT_PORT_NODEINFO  4
 #define MT_PORT_ROUTING   5
+#define MT_PORT_POSITION  3
+#define MT_PORT_TELEMETRY 67
 /* XPRS's own, in the range Meshtastic leaves to private applications
  * (256-511; 256 is PRIVATE_APP and 257 ATAK_FORWARDER). 0x158 is 256 + 'X'. */
 #define MT_PORT_XPRS      0x158
@@ -132,6 +134,74 @@ int  mt_routing_encode_ack(uint8_t *out, int cap);
 /* A Routing with any error_reason (0 is the ack). */
 int  mt_routing_encode(uint8_t *out, int cap, int error_reason);
 #define MT_ERR_PKI_UNKNOWN_PUBKEY 35
+
+/* Position (portnum 3), trimmed to what an XPRS observation can say
+ * (XPRS.md 15.1, 15.2). A field that is absent leaves its bit clear. */
+#define MT_POS_LATLON  0x01u
+#define MT_POS_ALT     0x02u
+#define MT_POS_SPEED   0x04u
+#define MT_POS_TRACK   0x08u
+typedef struct {
+    uint8_t  has;              /* MT_POS_* */
+    int32_t  lat_i, lon_i;     /* degrees x 1e7 */
+    int32_t  alt_m;            /* above mean sea level */
+    uint32_t speed_kmh;        /* ground_speed */
+    uint32_t track;            /* ground_track as sent (mt_track_deg) */
+    uint32_t sats;             /* sats_in_view, 0 = not said */
+    uint32_t precision_bits;   /* 0 or >= 32: the whole fix */
+    uint32_t time;             /* UTC seconds of the fix, 0 = not said */
+} mt_position_t;
+
+/* false on a payload that does not parse (truncated, garbage); unknown
+ * fields are skipped by wire type. Never reads past [len]. */
+bool mt_position_decode(const uint8_t *buf, int len, mt_position_t *out);
+
+/* ground_track in whole degrees 0..359. The field is documented as 1/100
+ * degree and some firmware writes 1e-5 degree; a value over 36000 can only
+ * be the second. */
+uint32_t mt_track_deg(uint32_t track);
+
+/* Telemetry (portnum 67): the device and environment arms of its oneof.
+ * Any other arm (air quality, power, local stats, health, host) decodes
+ * to kind MT_TEL_NONE and is left alone. */
+enum { MT_TEL_NONE = 0, MT_TEL_DEVICE = 2, MT_TEL_ENV = 3 };
+#define MT_DEV_BATT    0x01u
+#define MT_DEV_VOLT    0x02u
+#define MT_DEV_CHUTIL  0x04u
+#define MT_DEV_AIRTX   0x08u
+#define MT_DEV_UPTIME  0x10u
+#define MT_ENV_TEMP    0x01u
+#define MT_ENV_HUM     0x02u
+#define MT_ENV_PRESS   0x04u
+#define MT_ENV_WDIR    0x08u
+#define MT_ENV_WIND    0x10u
+#define MT_ENV_RAIN1   0x20u
+#define MT_ENV_RAIN24  0x40u
+typedef struct {
+    uint32_t time;             /* UTC seconds, 0 = not said */
+    uint8_t  kind;             /* MT_TEL_* */
+    uint8_t  has;              /* MT_DEV_* or MT_ENV_*, by kind */
+    /* device_metrics */
+    uint32_t battery;          /* 0..100, over 100 = external power */
+    float    voltage;          /* V */
+    float    ch_util;          /* % */
+    float    air_tx;           /* % of the last hour */
+    uint32_t uptime_s;
+    /* environment_metrics */
+    float    temp_c, hum, press_hpa, wind_ms, rain1_mm, rain24_mm;
+    uint32_t wind_dir;         /* degrees */
+} mt_telemetry_t;
+
+bool mt_telemetry_decode(const uint8_t *buf, int len, mt_telemetry_t *out);
+
+/* User.role values the bridge reads (the public DeviceConfig Role enum). */
+#define MT_ROLE_ROUTER        2
+#define MT_ROLE_ROUTER_CLIENT 3
+#define MT_ROLE_REPEATER      4
+#define MT_ROLE_TRACKER       5
+#define MT_ROLE_SENSOR        6
+#define MT_ROLE_TAK_TRACKER   10
+#define MT_ROLE_ROUTER_LATE   11
 
 /* ── Channels, keys and frequencies ───────────────────────────────────── */
 

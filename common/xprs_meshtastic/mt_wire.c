@@ -316,6 +316,159 @@ int mt_routing_encode_ack(uint8_t *out, int cap)
     return mt_routing_encode(out, cap, 0);
 }
 
+/* ── Position and Telemetry (read only) ───────────────────────────────── */
+
+/* A varint or a fixed32 into [v], whichever wire type the field came as;
+ * false on any other wire type or a short buffer. */
+static bool pb_u32(pb_rd_t *r, uint32_t wt, uint32_t *v)
+{
+    uint64_t x;
+    if (wt == 0) {
+        if (!pb_varint(r, &x)) return false;
+        *v = (uint32_t)x;               /* int32 negatives arrive sign-extended */
+        return true;
+    }
+    if (wt == 5) return pb_fixed32(r, v);
+    return false;
+}
+
+static bool pb_float(pb_rd_t *r, uint32_t wt, float *f)
+{
+    uint32_t x;
+    if (wt != 5 || !pb_fixed32(r, &x)) return false;
+    memcpy(f, &x, sizeof *f);
+    return true;
+}
+
+bool mt_position_decode(const uint8_t *buf, int len, mt_position_t *out)
+{
+    if (!buf || !out || len <= 0) return false;
+    memset(out, 0, sizeof *out);
+    pb_rd_t r = { buf, buf + len };
+    uint32_t f, wt, v;
+    bool err, lat = false, lon = false;
+    while (pb_tag(&r, &f, &wt, &err)) {
+        bool known = (f == 1 || f == 2 || f == 4 || f == 3 || f == 15 ||
+                      f == 16 || f == 19 || f == 23) &&
+                     (wt == 0 || wt == 5);
+        if (!known) {
+            if (!pb_skip(&r, wt)) return false;
+            continue;
+        }
+        if (!pb_u32(&r, wt, &v)) return false;
+        switch (f) {
+        case 1:  out->lat_i = (int32_t)v; lat = true; break;
+        case 2:  out->lon_i = (int32_t)v; lon = true; break;
+        case 3:  out->alt_m = (int32_t)v; out->has |= MT_POS_ALT; break;
+        case 4:  out->time = v; break;
+        case 15: out->speed_kmh = v; out->has |= MT_POS_SPEED; break;
+        case 16: out->track = v; out->has |= MT_POS_TRACK; break;
+        case 19: out->sats = v; break;
+        case 23: out->precision_bits = v; break;
+        }
+    }
+    if (err) return false;
+    /* Both halves or none; 0,0 is how a node without a fix fills them. */
+    if (lat && lon && (out->lat_i || out->lon_i) &&
+        out->lat_i >= -900000000 && out->lat_i <= 900000000 &&
+        out->lon_i >= -1800000000 && out->lon_i <= 1800000000)
+        out->has |= MT_POS_LATLON;
+    return true;
+}
+
+uint32_t mt_track_deg(uint32_t track)
+{
+    uint32_t d = track > 36000u ? (track + 50000u) / 100000u
+                                : (track + 50u) / 100u;
+    return d % 360u;
+}
+
+static bool tel_device(const uint8_t *b, int n, mt_telemetry_t *out)
+{
+    pb_rd_t r = { b, b + n };
+    uint32_t f, wt;
+    bool err;
+    while (pb_tag(&r, &f, &wt, &err)) {
+        bool ok = true;
+        if ((f == 1 || f == 5) && (wt == 0 || wt == 5)) {
+            uint32_t v;
+            ok = pb_u32(&r, wt, &v);
+            if (f == 1) { out->battery = v; out->has |= MT_DEV_BATT; }
+            else { out->uptime_s = v; out->has |= MT_DEV_UPTIME; }
+        } else if (f >= 2 && f <= 4 && wt == 5) {
+            float x = 0;
+            ok = pb_float(&r, wt, &x);
+            if (f == 2) { out->voltage = x; out->has |= MT_DEV_VOLT; }
+            else if (f == 3) { out->ch_util = x; out->has |= MT_DEV_CHUTIL; }
+            else { out->air_tx = x; out->has |= MT_DEV_AIRTX; }
+        } else {
+            ok = pb_skip(&r, wt);
+        }
+        if (!ok) return false;
+    }
+    return !err;
+}
+
+static bool tel_env(const uint8_t *b, int n, mt_telemetry_t *out)
+{
+    pb_rd_t r = { b, b + n };
+    uint32_t f, wt;
+    bool err;
+    while (pb_tag(&r, &f, &wt, &err)) {
+        bool ok = true;
+        float x = 0;
+        if (f == 13 && (wt == 0 || wt == 5)) {
+            ok = pb_u32(&r, wt, &out->wind_dir);
+            out->has |= MT_ENV_WDIR;
+        } else if ((f == 1 || f == 2 || f == 3 || f == 14 || f == 19 ||
+                    f == 20) && wt == 5) {
+            ok = pb_float(&r, wt, &x);
+            switch (f) {
+            case 1:  out->temp_c = x;    out->has |= MT_ENV_TEMP;   break;
+            case 2:  out->hum = x;       out->has |= MT_ENV_HUM;    break;
+            case 3:  out->press_hpa = x; out->has |= MT_ENV_PRESS;  break;
+            case 14: out->wind_ms = x;   out->has |= MT_ENV_WIND;   break;
+            case 19: out->rain1_mm = x;  out->has |= MT_ENV_RAIN1;  break;
+            default: out->rain24_mm = x; out->has |= MT_ENV_RAIN24; break;
+            }
+        } else {
+            ok = pb_skip(&r, wt);
+        }
+        if (!ok) return false;
+    }
+    return !err;
+}
+
+bool mt_telemetry_decode(const uint8_t *buf, int len, mt_telemetry_t *out)
+{
+    if (!buf || !out || len <= 0) return false;
+    memset(out, 0, sizeof *out);
+    pb_rd_t r = { buf, buf + len };
+    uint32_t f, wt;
+    bool err;
+    while (pb_tag(&r, &f, &wt, &err)) {
+        if (f == 1 && (wt == 5 || wt == 0)) {
+            if (!pb_u32(&r, wt, &out->time)) return false;
+        } else if ((f == 2 || f == 3) && wt == 2) {
+            const uint8_t *b;
+            int n;
+            if (!pb_bytes(&r, &b, &n)) return false;
+            /* A oneof: the last arm on the wire wins, as protobuf says. */
+            out->kind = (uint8_t)f;
+            out->has = 0;
+            if (!(f == 2 ? tel_device(b, n, out) : tel_env(b, n, out)))
+                return false;
+        } else if (f >= 4 && f <= 8 && wt == 2) {
+            if (!pb_skip(&r, wt)) return false;
+            out->kind = MT_TEL_NONE;     /* an arm the bridge does not carry */
+            out->has = 0;
+        } else if (!pb_skip(&r, wt)) {
+            return false;
+        }
+    }
+    return !err;
+}
+
 /* ── Channels, keys and frequencies ───────────────────────────────────── */
 
 const uint8_t mt_default_key[16] = {

@@ -641,6 +641,367 @@ static void identity_in(mt_mesh_t *m, const mt_hdr_t *h, mt_node_t *nd,
     }
 }
 
+/* ── Positions and telemetry into observations ───────────────────────── */
+
+/* [v] / 10^dec, written with [dec] decimals: "-0.5", "1013.2", "38.72". */
+static int put_dec(char *out, int cap, long v, int dec)
+{
+    unsigned long p = 1;
+    for (int i = 0; i < dec; i++) p *= 10;
+    unsigned long a = v < 0 ? (unsigned long)(-v) : (unsigned long)v;
+    if (!dec) return snprintf(out, (size_t)cap, "%s%lu", v < 0 ? "-" : "", a);
+    return snprintf(out, (size_t)cap, "%s%lu.%0*lu", v < 0 ? "-" : "", a / p,
+                    dec, a % p);
+}
+
+/* [v] / [unit], rounded half away from zero. */
+static long round_div(long v, long unit)
+{
+    return v >= 0 ? (v + unit / 2) / unit : -((-v + unit / 2) / unit);
+}
+
+/* [x] x 10, rounded, when it lies in [lo, hi] (a NaN never does). */
+static bool tenths(float x, float lo, float hi, long *out)
+{
+    if (!(x >= lo && x <= hi)) return false;
+    *out = (long)(x * 10.0f + (x >= 0 ? 0.5f : -0.5f));
+    return true;
+}
+
+/* The decimals a position sent with [bits] of precision may claim
+ * (XPRS.md 15.1: never more than the sender kept), and in [acc_m] the
+ * radius the written value is good to: half the sender's step plus half
+ * of ours. The whole fix (0 or 32 bits) is written to four decimals, a
+ * normal satellite fix, with no acc: since the node did not say one. */
+static int prec_dec(uint32_t bits, uint32_t *acc_m)
+{
+    *acc_m = 0;
+    if (bits == 0 || bits >= 32) return 4;
+    uint32_t step = 1u << (32 - bits);          /* degrees x 1e7 */
+    int d = 4;
+    uint32_t unit = 1000;                       /* 1e-4 degree */
+    while (d > 0 && unit < step) { d--; unit *= 10; }
+    uint64_t err = (uint64_t)step / 2 + unit / 2;
+    *acc_m = (uint32_t)((err * 111320u + 9999999u) / 10000000u);
+    return d;
+}
+
+/* A distance in metres the way acc: wants it, rounded up: "730m",
+ * "8.5km", "180km". */
+static int put_dist(char *out, int cap, uint32_t m)
+{
+    if (m < 1000) return snprintf(out, (size_t)cap, "%lum",
+                                  (unsigned long)((m + 9) / 10 * 10));
+    if (m < 100000) {
+        int n = put_dec(out, cap, (long)((m + 99) / 100), 1);
+        return n + snprintf(out + n, (size_t)(cap - n), "km");
+    }
+    return snprintf(out, (size_t)cap, "%lukm", (unsigned long)((m + 999) / 1000));
+}
+
+/* The coarse uptime XPRS.md 15.5 asks for: "45min", "26h", "38day". */
+static int put_dur(char *out, int cap, uint32_t s)
+{
+    if (s < 120) return snprintf(out, (size_t)cap, "%lus", (unsigned long)s);
+    if (s < 7200) return snprintf(out, (size_t)cap, "%lumin", (unsigned long)(s / 60));
+    if (s < 172800) return snprintf(out, (size_t)cap, "%luh", (unsigned long)(s / 3600));
+    return snprintf(out, (size_t)cap, "%luday", (unsigned long)(s / 86400));
+}
+
+/* About how far apart two positions are, in metres: the larger of the two
+ * legs, with the longitude leg shortened by cos(latitude) (a polynomial;
+ * no libm in this component). It errs short by up to a third, which only
+ * means a move slightly past the threshold waits for the 15 minutes. */
+static uint32_t apart_m(int32_t lat1, int32_t lon1, int32_t lat2, int32_t lon2)
+{
+    float dy = (float)lat1 - (float)lat2;
+    float dx = (float)lon1 - (float)lon2;
+    if (dy < 0) dy = -dy;
+    if (dx < 0) dx = -dx;
+    if (dx > 1.8e9f) dx = 3.6e9f - dx;          /* across the date line */
+    float r = (float)lat1 * 1.745329e-9f;       /* radians */
+    float c = 1.0f - r * r / 2.0f + r * r * r * r / 24.0f;
+    if (c < 0) c = 0;
+    dx *= c;
+    float d = (dx > dy ? dx : dy) * 0.011132f;  /* metres per 1e-7 degree */
+    return d > 4e9f ? 4000000000u : (uint32_t)d;
+}
+
+/* What XPRS.md 21.2 calls a node of this Meshtastic role, or NULL. */
+static const char *obs_type(const mt_node_t *nd)
+{
+    switch (nd->role) {
+    case MT_ROLE_ROUTER: case MT_ROLE_ROUTER_CLIENT:
+    case MT_ROLE_REPEATER: case MT_ROLE_ROUTER_LATE:
+        return "digi";
+    case MT_ROLE_TRACKER: case MT_ROLE_TAK_TRACKER:
+        return "portable";
+    case MT_ROLE_SENSOR:
+        return nd->obs.env_ever ? "wx" : NULL;
+    default:
+        return NULL;
+    }
+}
+
+/* Append " [piece]" to the wire at [*n] when it still fits under [lim]. */
+static void obs_add(char *w, int *n, int lim, const char *piece, int pn)
+{
+    if (pn <= 0 || *n + 1 + pn > lim) return;
+    w[(*n)++] = ' ';
+    memcpy(w + *n, piece, (size_t)pn);
+    *n += pn;
+    w[*n] = 0;
+}
+
+/* One t:observation of [nd] out of every part of it still fresh, in the
+ * order that matters most when 250 bytes cannot hold it all: where it is,
+ * its battery, the weather, then voltage, uptime and the channel; a piece
+ * that does not fit is left out and the next smaller one still tried. Returns whether one was delivered. */
+static bool obs_out(mt_mesh_t *m, const mt_hdr_t *h, mt_node_t *nd, uint32_t now)
+{
+    mt_obs_t *o = &nd->obs;
+    char from[12], ts[40], tail[48], pc[56];
+    mt_call_of_node(h->from, from, sizeof from);
+    int tn = stamp(m, ts, sizeof ts);
+    int tl = snprintf(tail, sizeof tail, " zmid:%08x%08x via:%s",
+                      (unsigned)h->from, (unsigned)h->id, m->call);
+    const char *type = obs_type(nd);
+    int lim = XPRS_MAX_WIRE - tl - (type ? 6 + (int)strlen(type) : 0);
+    char *w = m->wire;
+    int n = snprintf(w, sizeof m->wire, "t:observation f:%s%s%.*s scope:regional",
+                     from, tn ? " " : "", tn, ts);
+    int head = n;
+    bool pos = o->pos_ms && since(now, o->pos_ms) < (int32_t)MT_OBS_FRESH_MS;
+    bool dev = o->dev_ms && since(now, o->dev_ms) < (int32_t)MT_OBS_FRESH_MS;
+    bool env = o->env_ms && since(now, o->env_ms) < (int32_t)MT_OBS_FRESH_MS;
+    bool said_pos = false;
+    long v;
+
+    if (pos && (o->pos_has & MT_POS_LATLON)) {
+        uint32_t acc;
+        int d = prec_dec(o->prec_bits, &acc);
+        long unit = 1;
+        for (int i = d; i < 7; i++) unit *= 10;
+        int k = snprintf(pc, sizeof pc, "pos:");
+        k += put_dec(pc + k, (int)sizeof pc - k, round_div(o->lat_i, unit), d);
+        pc[k++] = ',';
+        k += put_dec(pc + k, (int)sizeof pc - k, round_div(o->lon_i, unit), d);
+        int before = n;
+        obs_add(w, &n, lim, pc, k);
+        said_pos = n != before;
+        if (said_pos && acc) {
+            k = snprintf(pc, sizeof pc, "acc:");
+            k += put_dist(pc + k, (int)sizeof pc - k, acc);
+            obs_add(w, &n, lim, pc, k);
+        }
+    }
+    if (pos && (o->pos_has & MT_POS_ALT))
+        obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "alt:%dm", o->alt_m));
+    if (pos && (o->pos_has & MT_POS_SPEED)) {
+        obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "spd:%ukm/h", o->spd_kmh));
+        /* A course means something only while it moves. */
+        if (o->spd_kmh && (o->pos_has & MT_POS_TRACK))
+            obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "dir:%udeg", o->dir_deg));
+    }
+    if (dev && (o->dev_has & MT_DEV_BATT))
+        obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "batt:%u%%", o->batt));
+    if (env) {
+        static const struct { uint8_t bit; const char *key, *unit; } k_env[] = {
+            { MT_ENV_TEMP, "temp", "C" },   { MT_ENV_HUM, "hum", "%" },
+            { MT_ENV_PRESS, "press", "hPa" }, { MT_ENV_WIND, "wind", "m/s" },
+            { MT_ENV_WDIR, "wdir", "deg" }, { MT_ENV_RAIN1, "rain1", "mm" },
+            { MT_ENV_RAIN24, "rain24", "mm" },
+        };
+        for (unsigned i = 0; i < sizeof k_env / sizeof k_env[0]; i++) {
+            if (!(o->env_has & k_env[i].bit)) continue;
+            int dec = 1;
+            switch (k_env[i].bit) {
+            case MT_ENV_TEMP:   v = o->temp10; break;
+            case MT_ENV_HUM:    v = (o->hum10 + 5) / 10; dec = 0; break;
+            case MT_ENV_PRESS:  v = o->press10; break;
+            case MT_ENV_WIND:   v = o->wind10; break;
+            case MT_ENV_WDIR:   v = o->wdir; dec = 0; break;
+            case MT_ENV_RAIN1:  v = o->rain1_10; break;
+            default:            v = o->rain24_10; break;
+            }
+            int k = snprintf(pc, sizeof pc, "%s:", k_env[i].key);
+            k += put_dec(pc + k, (int)sizeof pc - k, v, dec);
+            k += snprintf(pc + k, sizeof pc - (size_t)k, "%s", k_env[i].unit);
+            obs_add(w, &n, lim, pc, k);
+        }
+    }
+    if (dev) {
+        if (o->dev_has & MT_DEV_VOLT) {
+            int k = snprintf(pc, sizeof pc, "volt:");
+            k += put_dec(pc + k, (int)sizeof pc - k, (o->volt_mv + 5) / 10, 2);
+            obs_add(w, &n, lim, pc, k + snprintf(pc + k, sizeof pc - (size_t)k, "V"));
+        }
+        if (o->dev_has & MT_DEV_UPTIME) {
+            int k = snprintf(pc, sizeof pc, "uptime:");
+            obs_add(w, &n, lim, pc, k + put_dur(pc + k, (int)sizeof pc - k, o->uptime_s));
+        }
+        /* busy: and txtime: are readings of a bearer and need link:
+         * (XPRS.md 15.6.1): the node's own LoRa. */
+        if (o->dev_has & (MT_DEV_CHUTIL | MT_DEV_AIRTX)) {
+            int k = snprintf(pc, sizeof pc, "link:lora");
+            if (o->dev_has & MT_DEV_CHUTIL) {
+                k += snprintf(pc + k, sizeof pc - (size_t)k, " busy:");
+                k += put_dec(pc + k, (int)sizeof pc - k, o->busy10, 1);
+                pc[k++] = '%';
+            }
+            if (o->dev_has & MT_DEV_AIRTX) {
+                k += snprintf(pc + k, sizeof pc - (size_t)k, " txtime:");
+                k += put_dec(pc + k, (int)sizeof pc - k, o->tx10, 1);
+                pc[k++] = '%';
+            }
+            pc[k] = 0;
+            obs_add(w, &n, lim, pc, k);
+        }
+    }
+    if (n == head) return false;             /* nothing fresh to say */
+    if (type) n += snprintf(w + n, sizeof m->wire - (size_t)n, " type:%s", type);
+    n += snprintf(w + n, sizeof m->wire - (size_t)n, "%s", tail);
+    if (n <= 0 || n > XPRS_MAX_WIRE) return false;
+    deliver(m, w, n, false);
+    o->obs_ms = now ? now : 1;
+    if (said_pos) { o->sent_lat = o->lat_i; o->sent_lon = o->lon_i; }
+    m->st.obs++;
+    return true;
+}
+
+/* A Position or a Telemetry broadcast from [nd]: kept, and said as an
+ * observation unless one went out in the last 15 minutes and the node has
+ * not moved further than its position is good to. A held-back part is
+ * merged into the next one while it stays fresh. */
+static void obs_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
+                   mt_node_t *nd)
+{
+    /* What came over the internet is from anywhere, not this valley. */
+    if (h->via_mqtt) { m->st.obs_mqtt++; return; }
+    /* The mirror gate: without a clock, or in the first seconds after
+     * boot, the bridge cannot tell a reading from a replay. */
+    uint32_t utc = m->ops.utc_now ? m->ops.utc_now(m->ops.ctx) : 0;
+    uint32_t now = m->ops.now_ms();
+    if (!utc) { m->st.obs_no_clock++; return; }
+    if (since(now, m->boot_ms) < (int32_t)MT_MIRROR_SETTLE_MS) {
+        m->st.obs_settling++;
+        return;
+    }
+    mt_obs_t *o = &nd->obs;
+    bool moved = false;
+    uint32_t when;
+    long v;
+    if (d->portnum == MT_PORT_POSITION) {
+        mt_position_t p;
+        if (!mt_position_decode(d->payload, d->payload_len, &p)) {
+            m->st.obs_bad++;
+            return;
+        }
+        when = p.time;
+        if (when && when < utc && utc - when > MT_BCAST_FRESH_S) { m->st.obs_stale++; return; }
+        if (!(p.has & (MT_POS_LATLON | MT_POS_ALT | MT_POS_SPEED))) return;
+        o->pos_has = 0;
+        if (p.has & MT_POS_LATLON) {
+            o->lat_i = p.lat_i;
+            o->lon_i = p.lon_i;
+            o->prec_bits = (uint8_t)(p.precision_bits >= 32 ? 0 : p.precision_bits);
+            o->pos_has |= MT_POS_LATLON;
+            uint32_t acc;
+            prec_dec(o->prec_bits, &acc);
+            if (acc < MT_OBS_MOVE_M) acc = MT_OBS_MOVE_M;
+            moved = (o->sent_lat || o->sent_lon) &&
+                    apart_m(p.lat_i, p.lon_i, o->sent_lat, o->sent_lon) > acc;
+        }
+        if ((p.has & MT_POS_ALT) && p.alt_m > -1000 && p.alt_m < 30000) {
+            o->alt_m = (int16_t)p.alt_m;
+            o->pos_has |= MT_POS_ALT;
+        }
+        if ((p.has & MT_POS_SPEED) && p.speed_kmh < 255) {
+            o->spd_kmh = (uint8_t)p.speed_kmh;
+            o->pos_has |= MT_POS_SPEED;
+        }
+        if (p.has & MT_POS_TRACK) {
+            o->dir_deg = (uint16_t)mt_track_deg(p.track);
+            o->pos_has |= MT_POS_TRACK;
+        }
+        o->pos_ms = now ? now : 1;
+    } else {
+        mt_telemetry_t t;
+        if (!mt_telemetry_decode(d->payload, d->payload_len, &t)) {
+            m->st.obs_bad++;
+            return;
+        }
+        if (t.kind == MT_TEL_NONE) return;      /* an arm XPRS does not carry */
+        when = t.time;
+        if (when && when < utc && utc - when > MT_BCAST_FRESH_S) { m->st.obs_stale++; return; }
+        uint8_t has = 0;
+        if (t.kind == MT_TEL_DEVICE) {
+            /* Over 100 is external power: no charge to report. */
+            if ((t.has & MT_DEV_BATT) && t.battery <= 100) {
+                o->batt = (uint8_t)t.battery;
+                has |= MT_DEV_BATT;
+            }
+            if ((t.has & MT_DEV_VOLT) && t.voltage > 0.05f && t.voltage < 60.0f) {
+                o->volt_mv = (uint16_t)(t.voltage * 1000.0f + 0.5f);
+                has |= MT_DEV_VOLT;
+            }
+            if ((t.has & MT_DEV_CHUTIL) && tenths(t.ch_util, 0, 100, &v)) {
+                o->busy10 = (uint16_t)v;
+                has |= MT_DEV_CHUTIL;
+            }
+            if ((t.has & MT_DEV_AIRTX) && tenths(t.air_tx, 0, 100, &v)) {
+                o->tx10 = (uint16_t)v;
+                has |= MT_DEV_AIRTX;
+            }
+            if (t.has & MT_DEV_UPTIME) {
+                o->uptime_s = t.uptime_s;
+                has |= MT_DEV_UPTIME;
+            }
+            if (!has) return;
+            o->dev_has = has;
+            o->dev_ms = now ? now : 1;
+        } else {
+            if ((t.has & MT_ENV_TEMP) && tenths(t.temp_c, -90, 70, &v)) {
+                o->temp10 = (int16_t)v;
+                has |= MT_ENV_TEMP;
+            }
+            if ((t.has & MT_ENV_HUM) && tenths(t.hum, 0, 100, &v)) {
+                o->hum10 = (uint16_t)v;
+                has |= MT_ENV_HUM;
+            }
+            if ((t.has & MT_ENV_PRESS) && tenths(t.press_hpa, 300, 1100, &v)) {
+                o->press10 = (uint16_t)v;
+                has |= MT_ENV_PRESS;
+            }
+            if ((t.has & MT_ENV_WIND) && tenths(t.wind_ms, 0, 120, &v)) {
+                o->wind10 = (uint16_t)v;
+                has |= MT_ENV_WIND;
+            }
+            if ((t.has & MT_ENV_WDIR) && t.wind_dir <= 360) {
+                o->wdir = (uint16_t)(t.wind_dir % 360);
+                has |= MT_ENV_WDIR;
+            }
+            if ((t.has & MT_ENV_RAIN1) && tenths(t.rain1_mm, 0, 2000, &v)) {
+                o->rain1_10 = (uint16_t)v;
+                has |= MT_ENV_RAIN1;
+            }
+            if ((t.has & MT_ENV_RAIN24) && tenths(t.rain24_mm, 0, 5000, &v)) {
+                o->rain24_10 = (uint16_t)v;
+                has |= MT_ENV_RAIN24;
+            }
+            if (!has) return;
+            o->env_has = has;
+            o->env_ever = true;
+            o->env_ms = now ? now : 1;
+        }
+    }
+    if (o->obs_ms && since(now, o->obs_ms) < (int32_t)MT_OBS_EVERY_MS && !moved) {
+        m->st.obs_capped++;
+        return;
+    }
+    obs_out(m, h, nd, now);
+}
+
 /* Does [name] carry a callsign whose node number is [num]? That is the
  * mark of a virtual node another bridge announced (nodeinfo_queue). */
 static bool names_our_node(const char *name, uint32_t num)
@@ -717,6 +1078,7 @@ static void decoded_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
             nd->xprs = true;             /* another bridge's virtual node */
             return;
         }
+        nd->role = (uint8_t)u.role;
         if (u.has_public_key) {
             key_put(m, h->from, u.public_key);
             for (int i = 0; i < MT_PENDING; i++) {
@@ -729,6 +1091,13 @@ static void decoded_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
                                       (d->bitfield & MT_BITFIELD_OK_TO_MQTT));
         break;
     }
+
+    case MT_PORT_POSITION:
+    case MT_PORT_TELEMETRY:
+        /* Broadcasts only: a position sent to one node is that node's. */
+        if (from_ours || !nd || !m->cfg.bridge || h->to != MT_BROADCAST) return;
+        obs_in(m, h, d, nd);
+        break;
 
     case MT_PORT_ROUTING: {
         if (!d->request_id) return;

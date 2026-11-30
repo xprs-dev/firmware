@@ -270,6 +270,338 @@ static int find_heard_text(const char *t)
     return -1;
 }
 
+
+/* ── Position and Telemetry, encoded by hand from the field numbers ── */
+
+typedef struct { uint8_t b[220]; int n; } pbw_t;
+static void pw_var(pbw_t *w, uint64_t v)
+{
+    do { uint8_t c = v & 0x7F; v >>= 7; w->b[w->n++] = (uint8_t)(c | (v ? 0x80 : 0)); } while (v);
+}
+static void pw_u(pbw_t *w, uint32_t f, uint64_t v) { pw_var(w, (uint64_t)f << 3); pw_var(w, v); }
+static void pw_x(pbw_t *w, uint32_t f, uint32_t v)
+{
+    pw_var(w, ((uint64_t)f << 3) | 5);
+    for (int i = 0; i < 4; i++) w->b[w->n++] = (uint8_t)(v >> (8 * i));
+}
+static void pw_f(pbw_t *w, uint32_t f, float x) { uint32_t v; memcpy(&v, &x, 4); pw_x(w, f, v); }
+static void pw_sub(pbw_t *w, uint32_t f, const pbw_t *sub)
+{
+    pw_var(w, ((uint64_t)f << 3) | 2);
+    pw_var(w, (uint64_t)sub->n);
+    memcpy(w->b + w->n, sub->b, (size_t)sub->n);
+    w->n += sub->n;
+}
+
+/* A Position: sfixed32 lat/lon (1, 2), int32 altitude (3), ground_speed
+ * (15), ground_track (16), sats_in_view (19), precision_bits (23). */
+static pbw_t pos_pl(int32_t lat, int32_t lon, int32_t alt, int speed, int track,
+                    uint32_t bits)
+{
+    pbw_t w = { .n = 0 };
+    pw_x(&w, 1, (uint32_t)lat);
+    pw_x(&w, 2, (uint32_t)lon);
+    pw_u(&w, 3, (uint64_t)(int64_t)alt);
+    if (speed >= 0) pw_u(&w, 15, (uint64_t)speed);
+    if (track >= 0) pw_u(&w, 16, (uint64_t)track);
+    pw_u(&w, 19, 7);
+    if (bits) pw_u(&w, 23, bits);
+    return w;
+}
+
+/* Telemetry with device_metrics (2): battery 1, voltage 2, channel
+ * utilization 3, air_util_tx 4, uptime 5; time is field 1. */
+static pbw_t dev_pl(uint32_t time, int batt, float volt, float chu, float atx,
+                    uint32_t up)
+{
+    pbw_t d = { .n = 0 }, w = { .n = 0 };
+    pw_u(&d, 1, (uint64_t)batt);
+    pw_f(&d, 2, volt);
+    pw_f(&d, 3, chu);
+    pw_f(&d, 4, atx);
+    pw_u(&d, 5, up);
+    if (time) pw_x(&w, 1, time);
+    pw_sub(&w, 2, &d);
+    return w;
+}
+
+/* Telemetry with environment_metrics (3): temperature 1, humidity 2,
+ * pressure 3, wind direction 13, wind speed 14, rain 1 h 19, 24 h 20. */
+static pbw_t env_pl(float t, float hum, float press)
+{
+    pbw_t e = { .n = 0 }, w = { .n = 0 };
+    pw_f(&e, 1, t);
+    pw_f(&e, 2, hum);
+    pw_f(&e, 3, press);
+    pw_u(&e, 13, 270);
+    pw_f(&e, 14, 3.4f);
+    pw_f(&e, 19, 0.4f);
+    pw_f(&e, 20, 12.0f);
+    pw_u(&e, 9, 5);                  /* a field the bridge does not read */
+    pw_sub(&w, 3, &e);
+    return w;
+}
+
+/* Some node [from] broadcasts on LongFast; both bridges hear it. */
+static uint32_t o_send(uint32_t from, uint32_t to, uint32_t port, const uint8_t *pl,
+                       int pn, bool mqtt)
+{
+    mt_data_t d = { 0 };
+    d.portnum = port;
+    d.payload = pl;
+    d.payload_len = pn;
+    uint8_t f[256];
+    mt_hdr_t h = { .to = to, .from = from, .id = ++g_nid, .hop_limit = 3,
+                   .hop_start = 3, .via_mqtt = mqtt,
+                   .channel = mt_longfast_hash() };
+    mt_hdr_build(&h, f);
+    int n = mt_data_encode(&d, f + 16, 239);
+    mt_crypt(mt_default_key, 16, from, h.id, f + 16, n);
+    for (int i = 0; i < NB; i++) mt_mesh_on_frame(&g_b[i], f, 16 + n, -95, 2);
+    return h.id;
+}
+
+static void o_role(uint32_t from, const char *name, uint32_t role)
+{
+    mt_user_t u = { 0 };
+    mt_user_id_of(from, u.id);
+    snprintf(u.long_name, sizeof u.long_name, "%s", name);
+    u.role = role;
+    uint8_t pl[128];
+    int pn = mt_user_encode(&u, pl, sizeof pl);
+    o_send(from, MT_BROADCAST, MT_PORT_NODEINFO, pl, pn, false);
+}
+
+static const char *last_obs(int who)
+{
+    for (int i = g_ndl - 1; i >= 0; i--)
+        if (g_dl[i].who == who && strncmp(g_dl[i].wire, "t:observation ", 14) == 0)
+            return g_dl[i].wire;
+    return NULL;
+}
+
+static void test_obs(void)
+{
+    /* The decoders alone: unknown fields skipped, truncation refused. */
+    {
+        pbw_t w = pos_pl(387223456, -91393000, -12, 30, 27500, 0);
+        pw_u(&w, 5, 1);                              /* location_source */
+        pbw_t junk = { .n = 0 };
+        pw_u(&junk, 1, 1);
+        pw_sub(&w, 99, &junk);                       /* a field from the future */
+        mt_position_t p;
+        CHECK(mt_position_decode(w.b, w.n, &p));
+        CHECK(p.has == (MT_POS_LATLON | MT_POS_ALT | MT_POS_SPEED | MT_POS_TRACK));
+        CHECK(p.lat_i == 387223456 && p.lon_i == -91393000 && p.alt_m == -12);
+        CHECK(p.speed_kmh == 30 && mt_track_deg(p.track) == 275 && p.sats == 7);
+        CHECK(mt_track_deg(27500000u) == 275);       /* the 1e-5 degree firmware */
+        for (int cut = 1; cut < 10; cut++)
+            CHECK(!mt_position_decode(w.b, cut, &p) || cut == 5 || cut == 10);
+        pbw_t t = dev_pl(1789819000u, 87, 3.98f, 12.25f, 1.5f, 94340);
+        mt_telemetry_t tl;
+        CHECK(mt_telemetry_decode(t.b, t.n, &tl));
+        CHECK(tl.kind == MT_TEL_DEVICE && tl.battery == 87 && tl.uptime_s == 94340);
+        CHECK(tl.time == 1789819000u && tl.has == 0x1F);
+        for (int cut = 1; cut < t.n; cut++) CHECK(!mt_telemetry_decode(t.b, cut, &tl) || cut == 5);
+        pbw_t aq = { .n = 0 }, aqw = { .n = 0 };
+        pw_u(&aq, 1, 12);
+        pw_sub(&aqw, 4, &aq);                        /* air_quality: not ours */
+        CHECK(mt_telemetry_decode(aqw.b, aqw.n, &tl) && tl.kind == MT_TEL_NONE);
+        /* The same messages as Meshtastic's Python package writes them
+         * (location_source, PDOP, gas resistance and lux among them, which
+         * the bridge skips), checked once against it by hand. */
+        static const uint8_t ref_pos[] = { 0x0d, 0xa0, 0x8f, 0x14, 0x17, 0x15, 0x18, 0x74, 0x8d, 0xfa, 0x18, 0xf4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x25, 0x78, 0x78, 0xae, 0x6a, 0x28, 0x01, 0x58, 0x96, 0x01, 0x78, 0x1e, 0x80, 0x01, 0xec, 0xd6, 0x01, 0x98, 0x01, 0x07, 0xb8, 0x01, 0x0d };
+        static const uint8_t ref_dev[] = { 0x0d, 0x78, 0x78, 0xae, 0x6a, 0x12, 0x15, 0x08, 0x65, 0x15, 0x0a, 0xd7, 0x93, 0x40, 0x1d, 0x00, 0x00, 0x44, 0x41, 0x25, 0x00, 0x00, 0xc0, 0x3f, 0x28, 0x84, 0xe1, 0x05 };
+        static const uint8_t ref_env[] = { 0x0d, 0x78, 0x78, 0xae, 0x6a, 0x1a, 0x2d, 0x0d, 0x33, 0x33, 0x63, 0x41, 0x15, 0xcd, 0xcc, 0x9c, 0x42, 0x1d, 0x00, 0x50, 0x7d, 0x44, 0x25, 0x00, 0x00, 0xa0, 0x40, 0x4d, 0x00, 0x00, 0x96, 0x43, 0x68, 0x8e, 0x02, 0x75, 0x9a, 0x99, 0x59, 0x40, 0x9d, 0x01, 0xcd, 0xcc, 0xcc, 0x3e, 0xa5, 0x01, 0x00, 0x00, 0x40, 0x41 };
+        static const uint8_t ref_aq[] = { 0x0d, 0x78, 0x78, 0xae, 0x6a, 0x22, 0x02, 0x08, 0x0c };
+        CHECK(mt_position_decode(ref_pos, sizeof ref_pos, &p));
+        CHECK(p.lat_i == 387223456 && p.lon_i == -91393000 && p.alt_m == -12 &&
+              p.time == 1789819000u && p.speed_kmh == 30 && p.track == 27500 &&
+              p.sats == 7 && p.precision_bits == 13 && p.has == 0x0F);
+        CHECK(mt_telemetry_decode(ref_dev, sizeof ref_dev, &tl));
+        CHECK(tl.kind == MT_TEL_DEVICE && tl.battery == 101 && tl.uptime_s == 94340 &&
+              tl.voltage > 4.619f && tl.voltage < 4.621f && tl.ch_util == 12.25f &&
+              tl.air_tx == 1.5f && tl.time == 1789819000u);
+        CHECK(mt_telemetry_decode(ref_env, sizeof ref_env, &tl));
+        CHECK(tl.kind == MT_TEL_ENV && tl.has == 0x7F && tl.wind_dir == 270 &&
+              tl.temp_c > 14.19f && tl.temp_c < 14.21f && tl.press_hpa == 1013.25f &&
+              tl.rain24_mm == 12.0f);
+        CHECK(mt_telemetry_decode(ref_aq, sizeof ref_aq, &tl) && tl.kind == MT_TEL_NONE);
+        const uint8_t garbage[] = { 0x0F, 0xFF, 0xFF, 0x01 };
+        CHECK(!mt_telemetry_decode(garbage, sizeof garbage, &tl));
+        CHECK(!mt_position_decode(garbage, sizeof garbage, &p));
+    }
+
+    const uint32_t A = 0xAB000001, B = 0xAB000002, C = 0xAB000003,
+                   D = 0xAB000004, E = 0xAB000005;
+    g_ndl = 0;
+    uint32_t ob0 = g_b[0].st.obs;
+
+    /* 1. A whole fix: four decimals, no acc:, both bridges the same packet. */
+    {
+        pbw_t w = pos_pl(387223456, -91393000, 120, 0, -1, 32);
+        uint32_t id = o_send(A, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        const char *a = last_obs(0), *b = last_obs(1);
+        CHECK(a && b);
+        char want[200];
+        snprintf(want, sizeof want, "t:observation f:MTAB000001 ts:2026-09-19_12:04:00 "
+                 "scope:regional pos:38.7223,-9.1393 alt:120m spd:0km/h zmid:ab000001%08x via:X3AAAA",
+                 (unsigned)id);
+        if (a) { CHECK(strcmp(a, want) == 0); if (strcmp(a, want)) printf("got  %s\nwant %s\n", a, want); }
+        char ia[7], ib[7];
+        if (a && b) CHECK(xprs_id_of(a, (int)strlen(a), ia) && xprs_id_of(b, (int)strlen(b), ib) &&
+                          strcmp(ia, ib) == 0);
+        if (a) { xprs_t x; CHECK(xprs_parse(a, (int)strlen(a), &x)); }
+        CHECK(g_b[0].st.obs == ob0 + 1);
+    }
+
+    /* 2. Its telemetry seconds later is held (the rate), and merged into
+     *    the next one fifteen minutes on, with the position still fresh. */
+    {
+        uint32_t cap0 = g_b[0].st.obs_capped;
+        pbw_t t = dev_pl(0, 87, 3.98f, 12.25f, 1.5f, 94340);
+        o_send(A, MT_BROADCAST, MT_PORT_TELEMETRY, t.b, t.n, false);
+        CHECK(g_b[0].st.obs_capped == cap0 + 1);
+        g_now += MT_OBS_EVERY_MS;
+        pbw_t e = env_pl(14.2f, 78.4f, 1013.25f);
+        int nd0 = g_ndl;
+        o_send(A, MT_BROADCAST, MT_PORT_TELEMETRY, e.b, e.n, false);
+        CHECK(g_ndl == nd0 + 2);
+        const char *a = last_obs(0);
+        CHECK(a);
+        if (a) {
+            printf("merged: %s (%d bytes)\n", a, (int)strlen(a));
+            /* 250 bytes hold all but the uptime and the channel. */
+            CHECK(strstr(a, " pos:38.7223,-9.1393 alt:120m spd:0km/h batt:87% temp:14.2C hum:78% "
+                            "press:1013.3hPa wind:3.4m/s wdir:270deg rain1:0.4mm rain24:12.0mm "
+                            "volt:3.98V zmid:"));
+            CHECK(!strstr(a, "type:"));
+            xprs_t x;
+            CHECK(xprs_parse(a, (int)strlen(a), &x) && (int)strlen(a) <= XPRS_MAX_WIRE);
+        }
+    }
+
+    /* 3. Reduced precision: never sharper than the sender kept. 13 bits is
+     *    a 5.8 km step: one decimal, and acc: says how far that is. */
+    {
+        pbw_t w = pos_pl(387223456, -91393000, 50, -1, -1, 13);
+        o_send(B, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        const char *a = last_obs(0);
+        CHECK(a && strstr(a, " pos:38.7,-9.1 acc:8.5km alt:50m zmid:"));
+        w = pos_pl(387223456, -91393000, 50, -1, -1, 16);
+        o_send(C, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        a = last_obs(0);
+        CHECK(a && strstr(a, "f:MTAB000003") && strstr(a, " pos:38.72,-9.14 acc:930m "));
+        /* Within its 8.5 km a move is no news; past it, it is. */
+        uint32_t cap0 = g_b[0].st.obs_capped, ob = g_b[0].st.obs;
+        w = pos_pl(387723456, -91393000, 50, -1, -1, 13);    /* 5.6 km north */
+        o_send(B, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs_capped == cap0 + 1 && g_b[0].st.obs == ob);
+        w = pos_pl(397223456, -91393000, 50, -1, -1, 13);    /* 111 km north */
+        o_send(B, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs == ob + 1);
+        a = last_obs(0);
+        CHECK(a && strstr(a, " pos:39.7,-9.1 "));
+    }
+
+    /* 4. A whole fix that moves 20 m is held; 3 km, said at once. A course
+     *    goes with a speed. */
+    {
+        uint32_t ob = g_b[0].st.obs, cap0 = g_b[0].st.obs_capped;
+        pbw_t w = pos_pl(387225256, -91393000, 120, 0, -1, 0);
+        o_send(A, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs == ob && g_b[0].st.obs_capped == cap0 + 1);
+        w = pos_pl(387493456, -91393000, 120, 48, 1200, 0);
+        o_send(A, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs == ob + 1);
+        const char *a = last_obs(0);
+        CHECK(a && strstr(a, " pos:38.7493,-9.1393 alt:120m spd:48km/h dir:12deg batt:87% temp:14.2C"));
+    }
+
+    /* 5. External power: no batt:, the voltage still says something. */
+    {
+        o_role(D, "Hill Router", MT_ROLE_ROUTER);
+        pbw_t t = dev_pl(0, 101, 4.62f, 3.0f, 0.4f, 600);
+        o_send(D, MT_BROADCAST, MT_PORT_TELEMETRY, t.b, t.n, false);
+        const char *a = last_obs(0);
+        CHECK(a && strstr(a, "f:MTAB000004") && !strstr(a, "batt:") &&
+              strstr(a, " volt:4.62V uptime:10min link:lora busy:3.0% txtime:0.4% type:digi zmid:"));
+    }
+
+    /* 6. A SENSOR is wx once it has reported weather, not before. */
+    {
+        o_role(E, "Garden", MT_ROLE_SENSOR);
+        pbw_t w = pos_pl(387000000, -91000000, 10, -1, -1, 32);
+        o_send(E, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        const char *a = last_obs(0);
+        CHECK(a && strstr(a, "f:MTAB000005") && !strstr(a, "type:"));
+        g_now += MT_OBS_EVERY_MS;
+        pbw_t e = env_pl(-3.5f, 91.0f, 998.0f);
+        o_send(E, MT_BROADCAST, MT_PORT_TELEMETRY, e.b, e.n, false);
+        a = last_obs(0);
+        CHECK(a && strstr(a, " temp:-3.5C hum:91% press:998.0hPa") && strstr(a, " type:wx zmid:"));
+    }
+
+    /* 7. Never: from the internet, garbage, truncated, old news, sent to
+     *    one node, without a clock. Each one counted. */
+    {
+        g_now += MT_OBS_EVERY_MS;
+        mt_mesh_stats_t s0 = g_b[0].st;
+        int nd0 = g_ndl;
+        pbw_t w = pos_pl(387223456, -91393000, 120, 0, -1, 32);
+        o_send(A, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, true);
+        CHECK(g_b[0].st.obs_mqtt == s0.obs_mqtt + 1);
+        const uint8_t garbage[] = { 0x0F, 0xFF, 0xFF, 0x01 };
+        o_send(A, MT_BROADCAST, MT_PORT_TELEMETRY, garbage, sizeof garbage, false);
+        o_send(A, MT_BROADCAST, MT_PORT_POSITION, w.b, 7, false);   /* cut short */
+        CHECK(g_b[0].st.obs_bad == s0.obs_bad + 2);
+        pbw_t t = dev_pl(g_utc - 3600, 50, 3.7f, 1, 1, 60);
+        o_send(A, MT_BROADCAST, MT_PORT_TELEMETRY, t.b, t.n, false);
+        CHECK(g_b[0].st.obs_stale == s0.obs_stale + 1);
+        o_send(A, 0x12345678, MT_PORT_POSITION, w.b, w.n, false);
+        g_utc = 0;
+        o_send(A, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs_no_clock == s0.obs_no_clock + 1);
+        g_utc = 1789819440u;
+        CHECK(g_ndl == nd0 && g_b[0].st.obs == s0.obs);
+        /* And the next good one still goes. */
+        o_send(A, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs == s0.obs + 1);
+    }
+
+    /* 9. Heard on the air at the bench (2026-11-30, a stock Heltec V3 on
+     *    LongFast): device metrics on USB power, then the local_stats arm
+     *    the same node sends right after, which XPRS does not carry. */
+    {
+        static const uint8_t air_dev[] = { 0x0d, 0x79, 0xfa, 0x0d, 0x6b, 0x12, 0x15, 0x08, 0x65, 0x15, 0xcb, 0xa1, 0x89, 0x40, 0x1d, 0xb4, 0x81, 0xce, 0x40, 0x25, 0xf5, 0xbb, 0xf6, 0x3f, 0x28, 0xbc, 0xf0, 0x07 };
+        static const uint8_t air_stats[] = { 0x0d, 0x79, 0xfa, 0x0d, 0x6b, 0x32, 0x37, 0x08, 0xbc, 0xf0, 0x07, 0x15, 0xb4, 0x81, 0xce, 0x40, 0x1d, 0xf5, 0xbb, 0xf6, 0x3f, 0x20, 0x9a, 0x14, 0x28, 0xf2, 0x29, 0x30, 0x17, 0x38, 0x2e, 0x40, 0xc8, 0x01, 0x48, 0x8b, 0x07, 0x50, 0x8e, 0x14, 0x58, 0xe4, 0x03, 0x60, 0x90, 0x98, 0x0f, 0x68, 0x84, 0xf4, 0x03, 0x78, 0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01 };
+        const uint32_t F = 0x02ee0510;
+        uint32_t bad0 = g_b[0].st.obs_bad, ob = g_b[0].st.obs;
+        o_send(F, MT_BROADCAST, MT_PORT_TELEMETRY, air_dev, sizeof air_dev, false);
+        const char *a = last_obs(0);
+        CHECK(a && strstr(a, "f:MT02EE0510 ") && !strstr(a, "batt:") &&
+              strstr(a, " scope:regional volt:4.30V uptime:35h link:lora busy:6.5% txtime:1.9% zmid:02ee0510"));
+        if (a) printf("air: %s\n", a);
+        g_now += MT_OBS_EVERY_MS;
+        o_send(F, MT_BROADCAST, MT_PORT_TELEMETRY, air_stats, sizeof air_stats, false);
+        CHECK(g_b[0].st.obs == ob + 1 && g_b[0].st.obs_bad == bad0);
+    }
+
+    /* 8. A bridge's own virtual node says nothing as Meshtastic. */
+    {
+        uint32_t ob = g_b[0].st.obs;
+        pbw_t w = pos_pl(387223456, -91393000, 120, 0, -1, 32);
+        /* One this bridge speaks for (learned from its XPRS packets)... */
+        o_send(mt_node_of_call("X1QZ3N", 6), MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs == ob);
+        /* ...and one another bridge announced (its long name says so). */
+        uint32_t other = mt_node_of_call("X3CCCC", 6);
+        o_role(other, "hill X3CCCC", 0);
+        o_send(other, MT_BROADCAST, MT_PORT_POSITION, w.b, w.n, false);
+        CHECK(g_b[0].st.obs == ob);
+    }
+}
+
 void test_mesh(void)
 {
     for (int i = 0; i < 32; i++) g_npriv[i] = (uint8_t)(i + 1);
@@ -793,6 +1125,8 @@ void test_mesh(void)
         CHECK(g_b[0].st.sender_capped == sc0 + 1);
         g_b[0].cfg.bcast_per_hour = hour;
     }
+
+    test_obs();
 
     printf("mt_mesh: %u frames heard, %u relayed, %u cancelled, %u texts in, %u out\n",
            (unsigned)(g_b[0].st.rx_frames + g_b[1].st.rx_frames),
