@@ -587,6 +587,40 @@ static void test_obs(void)
         CHECK(g_b[0].st.obs == ob + 1 && g_b[0].st.obs_bad == bad0);
     }
 
+    /* 10. More from the air, 2026-12-01, captured through the bench
+     *     Heltec's serial API with the values its CLI showed: a stock
+     *     node's Position at 13 bits (lat 50.1481472, lon 8.5721088, alt
+     *     66, speed 0, track 0, LOC_MANUAL), the Heltec's own device
+     *     metrics (101 = USB, 4.301 V, 7.29 %, 1.446 %, 133109 s) and a
+     *     stock node's on battery (100, 4.14 V, 14.17 %, 0.028 %, 543453 s). */
+    {
+        static const uint8_t air_pos[] = { 0x0d, 0x00, 0x00, 0xe4, 0x1d, 0x15, 0x00, 0x00, 0x1c, 0x05, 0x18, 0x42, 0x25, 0x11, 0x09, 0x0e, 0x6b, 0x28, 0x01, 0x78, 0x00, 0x80, 0x01, 0x00, 0xb8, 0x01, 0x0d };
+        static const uint8_t air_own[] = { 0x0d, 0x32, 0x0a, 0x0e, 0x6b, 0x12, 0x15, 0x08, 0x65, 0x15, 0xcb, 0xa1, 0x89, 0x40, 0x1d, 0x55, 0x55, 0xe9, 0x40, 0x25, 0xe3, 0x12, 0xb9, 0x3f, 0x28, 0xf5, 0x8f, 0x08 };
+        static const uint8_t air_batt[] = { 0x0d, 0x51, 0x0a, 0x0e, 0x6b, 0x12, 0x15, 0x08, 0x64, 0x15, 0xe1, 0x7a, 0x84, 0x40, 0x1d, 0x52, 0xb8, 0x62, 0x41, 0x25, 0xc3, 0xd4, 0xe5, 0x3c, 0x28, 0xdd, 0x95, 0x21 };
+        mt_position_t p;
+        CHECK(mt_position_decode(air_pos, sizeof air_pos, &p));
+        CHECK(p.lat_i == 501481472 && p.lon_i == 85721088 && p.alt_m == 66 &&
+              p.precision_bits == 13 && p.speed_kmh == 0 && p.track == 0 &&
+              p.time == 1796081937u);
+        uint32_t idp = o_send(0x1309dfa0, MT_BROADCAST, MT_PORT_POSITION, air_pos, sizeof air_pos, false);
+        const char *a = last_obs(0);
+        char want[200];
+        snprintf(want, sizeof want, "t:observation f:MT1309DFA0 ts:2026-09-19_12:04:00 "
+                 "scope:regional pos:50.1,8.6 acc:8.5km alt:66m spd:0km/h zmid:1309dfa0%08x via:X3AAAA",
+                 (unsigned)idp);
+        CHECK(a && strcmp(a, want) == 0);
+        if (a) printf("air: %s\n", a);
+        /* As a fresh node: case 9 already spoke for 02EE0510 this quarter. */
+        o_send(0x02ee0510 + 1, MT_BROADCAST, MT_PORT_TELEMETRY, air_own, sizeof air_own, false);
+        a = last_obs(0);
+        CHECK(a && strstr(a, " scope:regional volt:4.30V uptime:36h link:lora busy:7.3% txtime:1.4% zmid:"));
+        if (a) printf("air: %s\n", a);
+        o_send(0xcd1c9b59, MT_BROADCAST, MT_PORT_TELEMETRY, air_batt, sizeof air_batt, false);
+        a = last_obs(0);
+        CHECK(a && strstr(a, " scope:regional batt:100% volt:4.14V uptime:6day link:lora busy:14.2% txtime:0.0% zmid:"));
+        if (a) printf("air: %s\n", a);
+    }
+
     /* 8. A bridge's own virtual node says nothing as Meshtastic. */
     {
         uint32_t ob = g_b[0].st.obs;
