@@ -2031,9 +2031,7 @@ static bool owner_is(const char *from)
 
 static void tally_all(xprsidx_t *st, xprsidx_tally_t *t)
 {
-    memset(t, 0, sizeof *t);
-    int guard = 0;
-    while (!xprsindex_tally_step(st, t, 50) && guard++ < 100000) {}
+    CHECK(xprsindex_kinds(st, t), "kinds not counted");
 }
 
 static int count_from(xprsidx_t *st, const char *from)
@@ -2092,14 +2090,63 @@ static void test_clear_spares_ours_and_mail(const char *dir)
     CHECK(count_from(st, "X1NEW") == 1, "a record after the clear was lost");
     xprsindex_close(st);
 
-    /* And across a reopen, nothing comes back and nothing is lost. */
+    /* And across a reopen, nothing comes back and nothing is lost: once
+     * from kinds.txt, once counted again from the records themselves. */
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            char kp[256];
+            snprintf(kp, sizeof kp, "%s/kinds.txt", dir);
+            CHECK(remove(kp) == 0, "kinds.txt was not saved");
+        }
+        st = xprsindex_open2(dir, 256);
+        xprsindex_set_own(st, "X3ARC1");
+        xprsindex_set_mine(st, owner_is);
+        tally_all(st, &t);
+        CHECK(t.others_n == 1 && t.mine_n == 3 && t.mail_n == 1,
+              "after reopen %d: mine %u mail %u others %u", pass, (unsigned)t.mine_n,
+              (unsigned)t.mail_n, (unsigned)t.others_n);
+        xprsindex_close(st);
+    }
+}
+
+/* The count kept as records come and go is the count a fresh walk makes. */
+static void test_kinds_follow_eviction(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    xprsindex_set_own(st, "X3ARC1");
+    xprsindex_set_verifier(st, trust_all_verify);
+    xprsindex_set_mine(st, owner_is);
+    char w[300];
+    for (int i = 0; i < 1200; i++) {
+        if (i % 7 == 0)
+            snprintf(w, sizeof w, "t:message f:X1QZ%02d d:X1AW%02d m:letter %d ts:" TS_2026,
+                     i % 30, i % 11, i);
+        else if (i % 50 == 0)
+            snprintf(w, sizeof w, "t:message f:X1OWN m:mine %d ts:" TS_2026, i);
+        else
+            snprintf(w, sizeof w, "t:info f:X1SP%02d m:spool %d ts:" TS_2026, i % 40, i);
+        add_str(st, w);
+        if (i == 600) xprsindex_set_max_bytes(st, 70u * 1024u);   /* evictions from here */
+    }
+    xprsidx_tally_t run;
+    tally_all(st, &run);
+    xprsindex_close(st);
+    char kp[256];
+    snprintf(kp, sizeof kp, "%s/kinds.txt", dir);
+    remove(kp);
     st = xprsindex_open2(dir, 256);
     xprsindex_set_own(st, "X3ARC1");
     xprsindex_set_mine(st, owner_is);
-    tally_all(st, &t);
-    CHECK(t.others_n == 1 && t.mine_n == 3 && t.mail_n == 1,
-          "after reopen: mine %u mail %u others %u", (unsigned)t.mine_n,
-          (unsigned)t.mail_n, (unsigned)t.others_n);
+    xprsidx_tally_t walk;
+    tally_all(st, &walk);
+    CHECK(run.mine_n == walk.mine_n && run.mail_n == walk.mail_n &&
+          run.others_n == walk.others_n && run.mail_b == walk.mail_b &&
+          run.others_b == walk.others_b,
+          "kept %u/%u/%u, walked %u/%u/%u", (unsigned)run.mine_n, (unsigned)run.mail_n,
+          (unsigned)run.others_n, (unsigned)walk.mine_n, (unsigned)walk.mail_n,
+          (unsigned)walk.others_n);
+    CHECK(walk.others_n < 1000, "nothing was evicted (%u others)", (unsigned)walk.others_n);
     xprsindex_close(st);
 }
 
@@ -2179,6 +2226,7 @@ int main(void)
     test_out_of_range_is_marked(dir);
     test_clear_spares_ours_and_mail(dir);
     test_limit_spares_the_owners(dir);
+    test_kinds_follow_eviction(dir);
     rm_rf(dir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

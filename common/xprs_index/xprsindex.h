@@ -456,27 +456,31 @@ uint64_t xprsindex_max_bytes(const xprsidx_t *st);
  *  forward, like declared mail. */
 void xprsindex_set_mine(xprsidx_t *st, bool (*mine)(const char *from));
 
-/** Rows and bytes of each kind, gathered a few records at a time. */
+/** Rows and bytes of each kind. */
 typedef struct {
-    uint32_t cursor;            /* next index to read */
-    uint32_t end;               /* where the walk stops: the store's end when it began */
-    bool     started;           /* false: the first call starts the walk */
     uint32_t mine_n, mail_n, others_n;
     uint64_t mine_b, mail_b, others_b;
 } xprsidx_tally_t;
 
 /**
- * Count up to @p max records into @p t (zeroed by the caller before the
- * first call). The store is locked a few records at a time, never for the
- * whole walk. @return true when the walk is complete.
+ * The kinds as the store holds them now, from memory: counted on every
+ * write and every eviction. The records already on the volume at open are
+ * counted once by the writer task, a few at a time, unless kinds.txt (saved
+ * on the writer's tick and at close) still describes the store; that first
+ * count starts once xprsindex_set_mine has said who the owners are.
+ * @return false while that first count is still going (then @p out is
+ * what has been counted so far).
+ *
+ * A record is counted by the owners as they were when it was counted.
  */
-bool xprsindex_tally_step(xprsidx_t *st, xprsidx_tally_t *t, uint32_t max);
+bool xprsindex_kinds(xprsidx_t *st, xprsidx_tally_t *out);
 
 /**
  * Delete the `others` kind (above), everything heard up to now: the writer
  * task retires every segment that holds records older than this call,
  * carrying mine, mail, identities and alerts forward, the same way
- * eviction carries mail. The segment being written is closed first, so it
+ * eviction carries mail, a few records per writer pass so nothing heard
+ * meanwhile is dropped. The segment being written is closed first, so it
  * is retired too. @return false when there is no store or a clear is
  * already running.
  */

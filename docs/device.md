@@ -254,7 +254,7 @@ by the dongle with a handful of callbacks.
 | `cmd:zlog` | the log, paged like `cmd:history` (25.2.1): `202`, then one line per frame as `code:206 m:`, newest first, then `200` (dry) or `206` (more: ask again with `until:` at the oldest stamp). `since:`/`until:` bound the window, `zq:<word>` filters, `zl:last` reads the words that survived the last crash |
 | `cmd:zcaps` | `zd:` items: the commands answered, `store=limit`, `store=clear`, `api=1` |
 | `cmd:znet` | `zd:` items: `ip=<kind>/<iface>/<address>/<prefix>` per address (esp_netif: `wifi`, `hotspot`, `cable`), `wifi=<ssid>`, `ap=<ssid>`, `port=web/80` (or `none=1`) |
-| `cmd:zstore` | `zd:` items: `vol=flash/<total>/<free>` (`sd` when the archive is on a card), `limit=`, `mine=`, `others=`, `mail=` (rows/bytes), `fit=`. Counting reads every record (a minute or two on the C3's flash), so it answers `202` first and the items when done. `zd:limit=<MB>` sets the archive's budget (`index_kb`, decimals allowed: a C3 has 0.6 MB to give), `zd:clear=others` empties the archive of other people's records, then counts |
+| `cmd:zstore` | `zd:` items: `vol=flash/<total>/<free>` (`sd` when the archive is on a card), `limit=`, `mine=`, `others=`, `mail=` (rows/bytes), `fit=`, in one frame from the store's running count (`xprsindex_kinds`; only in the first minutes after a boot whose count was not saved does it answer `202` first). `zd:limit=<MB>` sets the archive's budget (`index_kb`, decimals allowed: a C3 has 0.6 MB to give); below what the held mail and the owners' records need it is refused, `400 m:at least <n> MB`. `zd:clear=others` answers `202` at once, empties the archive of other people's records a slice at a time, then answers the items; other asks meanwhile get `429` |
 | `cmd:zrestart` | `202`, then a restart four seconds later; the same command heard again, even after the reboot, is answered and not acted on |
 
 The last four are the owner's station API, whose contract is
@@ -274,6 +274,20 @@ one budget, not a strangers' quota -- but what fills it is let go first:
 the owners' records are carried forward by eviction like declared mail,
 and a clear deletes only *others*. Boards follow nobody, so there is no
 `followed=`, and no `files=`.
+
+The kinds are counted as the store changes -- every write adds, every
+retirement subtracts -- and saved in `kinds.txt` beside the segments, so a
+restart does not count again (without it, the first count after a boot
+takes some minutes on the C3, and zstore answers `202` until it is done).
+A retirement (eviction, a lowered limit, a clear) is a job the writer does
+in slices, the queue drained between them: a slice ends when a heard record
+is waiting or after 0.3 s (0.8 s and a half-full queue only when the volume
+is short of room or the store an eighth past its budget), so nothing heard is dropped for it, which a
+whole segment at a time did (700 records during one clear on the C3).
+
+A limit is refused below the held mail, because eviction over budget lets
+other people's held mail (36.11 class 2) go, and that mail is what a
+message left with a station is (app `docs/store-and-forward.md` 5.5).
 
 Every ask goes through `xauth_check` exactly like `cmd:update`: direct
 (no `via:`), signed by a listed owner, inside its 300 s window, and a

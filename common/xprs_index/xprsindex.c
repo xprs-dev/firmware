@@ -195,6 +195,10 @@ static bool xi_ts_future(uint32_t ts)
  * leaving the card free the rest of the time.
  */
 #define XI_DRAIN_EVERY_MS  2000
+/* ...except while there is housekeeping under way (a retirement, a clear,
+ * the first count of the kinds): then slice after slice, the queue drained
+ * before each. */
+#define XI_BUSY_EVERY_MS   20
 
 /* ── On-disk shapes ─────────────────────────────────────────────────────── */
 
@@ -393,6 +397,23 @@ struct xprsidx_s {
     bool   (*mine)(const char *from);
     uint32_t purge_upto, purge_wait;
     bool     trim;      /* the budget was lowered: evict without waiting for a write */
+    /* The owner's kinds counted as the store changes (xi_kc_*), indexed by
+     * XI_K_*; and the walk that counts what was there before. */
+    uint32_t kc_n[4];
+    uint64_t kc_b[4];
+    uint32_t kc_cursor, kc_end;
+    uint32_t kc_skip_lo, kc_skip_hi;   /* stepped over by the walk: not counted */
+    bool     kc_valid, kc_dirty;
+    bool     kc_go;         /* the owners are known (xprsindex_set_mine): walk */
+    uint32_t kc_saved_ms;   /* when kinds.txt was last written */
+    bool     busy;          /* the writer has housekeeping left */
+    /* The segment being retired, a slice at a time (xi_evict_step). */
+    struct {
+        bool     on, purge, tight, readable, room_c2;
+        int      pass, carried;
+        uint32_t first, seg_end, i, seg_size, now;
+        uint32_t c2_seen, c2_skip, c2_at;
+    } ev;
     /* The XDIR1 directory (36.9), kept rather than recomputed. Rebuilding it
      * means reading every record in the store: on the dongle's filled card
      * that is ~800k reads and 256 MB off the SD, holding this store's lock
@@ -792,6 +813,7 @@ static void xi_served_save(xprsidx_t *st);
 static void xi_reg_load(xprsidx_t *st);
 static void xi_reg_save(xprsidx_t *st);
 static bool xi_evict_locked(xprsidx_t *st);
+static void xi_kc_load(xprsidx_t *st);   /* with the owner's kinds, below */
 static void xi_census_locked(xprsidx_t *st);
 static bool xi_left_admit(xprsidx_t *st, const char *from, uint32_t now);
 /* Written about now, by this station's clock: the year a letter waits is
@@ -1371,6 +1393,7 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
     /* Tails that eviction could not trim (no room for the copy it used to
      * make) are trimmed here, before the writer can append to them. */
     if (st->oldest_first) xi_tails_trim(st);
+    xi_kc_load(st);
     st->ready = true;
     xi_census_locked(st);
 #ifndef XPRSIDX_HOST_TEST
@@ -2173,25 +2196,6 @@ static bool xi_volume_tight(const xprsidx_t *st)
     return xi_card_free(st->dir) < floor;
 }
 
-/* A segment is retired a record at a time, and the store is let go between
- * every few: the web server has one task, and a reader that waited for a
- * whole segment waited most of a minute. The segment is still on the volume
- * until the end, so a reader in between sees a carried record twice at
- * worst (same identifier). Lock held on entry and on return. */
-static void xi_evict_breathe(xprsidx_t *st, uint32_t done)
-{
-#ifndef XPRSIDX_HOST_TEST
-    /* Every other record: eight at a time still held it 1 to 2.3 s on
-     * flash (a record read and maybe written is about 200 ms there). */
-    if (done == 0 || done % 2u) return;
-    XI_UNLOCK(st);
-    vTaskDelay(1);
-    XI_LOCK(st);
-#else
-    (void)st; (void)done;
-#endif
-}
-
 static void xi_pend_flush(xprsidx_t *st);   /* below, with the writer */
 static void xi_sync(xprsidx_t *st);         /* below, with the queries */
 
@@ -2210,7 +2214,183 @@ static bool xi_purge_due(xprsidx_t *st)
     return st->written_end >= st->purge_wait || st->q_count == 0;
 }
 
-static bool xi_evict_locked(xprsidx_t *st)
+/* How long one slice may hold the writer. Heard records come first: a
+ * slice ends as soon as one is waiting (the queue is eight records on the
+ * C3, and a channel answering history fills it in a second), or after
+ * 0.3 s. Only when the store is in trouble -- the volume short of room, or
+ * an eighth past its budget -- does a slice take up to 0.8 s and leave
+ * the queue to fill half way, so a retirement still keeps up with a busy
+ * channel (with four records a slice it did not, and the C3's volume
+ * filled). The writer drains and comes straight back. */
+#define XI_SLICE_US         (300 * 1000)
+#define XI_SLICE_URGENT_US  (800 * 1000)
+
+/* Time to hand the writer back? Never on the host, which has no queue. */
+static bool xi_slice_over(const xprsidx_t *st, int64_t t0, uint32_t done)
+{
+#ifdef XPRSIDX_HOST_TEST
+    (void)st; (void)t0; (void)done;
+    return false;
+#else
+    const bool urgent = st->ev.tight ||
+        (st->max_bytes && st->used_bytes > st->max_bytes + st->max_bytes / 8u);
+    /* Not even one record while one heard is waiting, unless in trouble. */
+    if (!urgent && st->q_count > 0) return true;
+    if (done == 0) return false;
+    const int64_t took = esp_timer_get_time() - t0;
+    if (urgent) return took > XI_SLICE_URGENT_US || st->q_count >= XI_QUEUE_LEN / 2;
+    return took > XI_SLICE_US;
+#endif
+}
+
+/* ── The owner's kinds, counted as the store changes ─────────────────────
+ *
+ * mine / mail / others (xi_kind_of) in rows and bytes, kept up to date by
+ * every write and every eviction, so cmd:zstore answers from memory. The
+ * records already on the volume when the store opened are counted by a
+ * walk the writer does a few at a time when it has nothing else to do, or
+ * not at all when kinds.txt says what they were (saved on the writer's
+ * tick and at close, valid while the oldest segment is the one it names).
+ *
+ * A record is counted when its index is below the walk's cursor or at or
+ * past where the walk ends (written after it began). Eviction subtracts
+ * what it reads in its first pass if counted; a carried record comes back
+ * through xi_write_rec with a new index, and is added there.
+ */
+static bool xi_kc_counted(const xprsidx_t *st, uint32_t index)
+{
+    if (index >= st->kc_skip_lo && index < st->kc_skip_hi) return false;
+    return index < st->kc_cursor || index >= st->kc_end;
+}
+
+static void xi_kc_note(xprsidx_t *st, const xi_rec_t *r, int sign)
+{
+    int k = xi_kind_of(st, r);
+    if (k == XI_K_NONE) return;
+    uint64_t b = xi_rec_cost(r);
+    if (sign > 0) {
+        st->kc_n[k] += 1;
+        st->kc_b[k] += b;
+    } else {
+        st->kc_n[k] = st->kc_n[k] ? st->kc_n[k] - 1 : 0;
+        st->kc_b[k] = st->kc_b[k] > b ? st->kc_b[k] - b : 0;
+    }
+    st->kc_dirty = true;
+}
+
+static void xi_kc_path(const xprsidx_t *st, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/kinds.txt", st->dir);
+}
+
+/* Start counting from nothing: everything on the volume is to be walked. */
+static void xi_kc_restart(xprsidx_t *st)
+{
+    memset(st->kc_n, 0, sizeof st->kc_n);
+    memset(st->kc_b, 0, sizeof st->kc_b);
+    st->kc_cursor = st->oldest_first;
+    st->kc_end = st->next_index;
+    st->kc_skip_lo = st->kc_skip_hi = 0;
+    st->kc_valid = st->kc_cursor >= st->kc_end;
+    st->kc_dirty = true;
+}
+
+/* At open: what kinds.txt says, when it still describes this store. */
+static void xi_kc_load(xprsidx_t *st)
+{
+    xi_kc_restart(st);
+    char path[96];
+    xi_kc_path(st, path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    unsigned long upto = 0, oldest = 0;
+    unsigned long n[4] = {0};
+    unsigned long long b[4] = {0};
+    int got = fscanf(f, "XKC1 %lu %lu %lu %llu %lu %llu %lu %llu", &upto, &oldest,
+                     &n[XI_K_MINE], &b[XI_K_MINE], &n[XI_K_MAIL], &b[XI_K_MAIL],
+                     &n[XI_K_OTHERS], &b[XI_K_OTHERS]);
+    fclose(f);
+    if (got != 8 || oldest != st->oldest_first || upto > st->next_index ||
+        upto < st->oldest_first) return;
+    for (int k = 1; k < 4; k++) { st->kc_n[k] = (uint32_t)n[k]; st->kc_b[k] = b[k]; }
+    /* Counted up to [upto]; what was written after the save is walked. */
+    st->kc_cursor = (uint32_t)upto;
+    st->kc_end = st->next_index;
+    st->kc_valid = st->kc_cursor >= st->kc_end;
+    st->kc_dirty = false;
+}
+
+/* Lock held. Only a complete count, taken between evictions, is saved:
+ * then every record below written_end is in it. */
+static void xi_kc_save(xprsidx_t *st)
+{
+    if (!st->kc_valid || st->ev.on || !st->kc_dirty) return;
+    char path[96];
+    xi_kc_path(st, path, sizeof path);
+    FILE *f = xi_fopen_pressed(st, path, "w");
+    if (!f) return;
+    fprintf(f, "XKC1 %lu %lu %lu %llu %lu %llu %lu %llu\n",
+            (unsigned long)st->written_end, (unsigned long)st->oldest_first,
+            (unsigned long)st->kc_n[XI_K_MINE], (unsigned long long)st->kc_b[XI_K_MINE],
+            (unsigned long)st->kc_n[XI_K_MAIL], (unsigned long long)st->kc_b[XI_K_MAIL],
+            (unsigned long)st->kc_n[XI_K_OTHERS], (unsigned long long)st->kc_b[XI_K_OTHERS]);
+    fclose(f);
+    st->kc_dirty = false;
+}
+
+/* Walk up to [max] records of the ones the count has not seen. Lock held.
+ * The segment being retired is stepped over and marked not counted: it
+ * goes whole, and what it carries is counted when written again. (Waiting
+ * for it instead waited for ever on a store that sits at its budget,
+ * where a retirement is always under way.) Waits for records numbered but
+ * not yet written. Returns true when it did any work. */
+static bool xi_kc_walk(xprsidx_t *st, uint32_t max)
+{
+    if (st->kc_valid || !st->kc_go) return false;
+    if (st->kc_cursor < st->oldest_first) st->kc_cursor = st->oldest_first;
+    if (st->ev.on && st->kc_cursor >= st->ev.first && st->kc_cursor < st->ev.seg_end) {
+        st->kc_skip_lo = st->ev.first;
+        st->kc_skip_hi = st->ev.seg_end;
+        st->kc_cursor = st->ev.seg_end;
+    }
+    uint32_t stop = st->kc_end;
+    if (st->written_end < stop && st->q_count) stop = st->written_end;
+    xi_rec_t r;
+    uint32_t done = 0;
+#ifdef XPRSIDX_HOST_TEST
+    const int64_t t0 = 0;
+#else
+    const int64_t t0 = esp_timer_get_time();
+#endif
+    for (; done < max && st->kc_cursor < stop && !xi_slice_over(st, t0, done);
+         done++, st->kc_cursor++) {
+        if (st->kc_cursor >= st->written_end) continue;     /* never written: a hole */
+        if (xi_read_rec(st, st->kc_cursor, &r)) xi_kc_note(st, &r, +1);
+    }
+    if (st->kc_cursor >= st->kc_end) {
+        st->kc_valid = true;
+        XI_LOGI("kinds counted: mine %u, mail %u, others %u",
+                (unsigned)st->kc_n[XI_K_MINE], (unsigned)st->kc_n[XI_K_MAIL],
+                (unsigned)st->kc_n[XI_K_OTHERS]);
+    }
+    return done > 0;
+}
+
+/* ── Eviction, a slice at a time ────────────────────────────────────────
+ *
+ * Retiring a segment reads every record in it and writes back what is
+ * carried -- on the C3's flash ~200 ms a record carried, so a segment of
+ * mail is most of a minute. Done in one go by the writer task, that
+ * minute was a minute in which nothing heard was written: the queue
+ * filled and records were dropped (700 during one clear, 2026-11-29). So
+ * a retirement is a job, [budget] records per call; the writer drains the
+ * queue between calls. Readers in between may see a carried record twice
+ * (same identifier), as they already could.
+ */
+
+
+/* Set up the retirement of the oldest segment, or say there is none to do. */
+static bool xi_evict_begin(xprsidx_t *st)
 {
     const bool purge = xi_purge_due(st);
     if (!purge && st->nseg < 2) return false;
@@ -2238,8 +2418,6 @@ static bool xi_evict_locked(xprsidx_t *st)
 
     char path[96];
     xi_seg_path(st, path, sizeof path, first);
-    /* The size BEFORE anything is carried: what deleting it gives back. */
-    const uint32_t seg_size = xi_file_size(path);
     /* Read through the scan cursor, which knows both formats and never reads
      * past what the file holds. */
     xi_read_close(st);
@@ -2256,115 +2434,41 @@ static bool xi_evict_locked(xprsidx_t *st)
     /* Not fatal -- the segment is still dropped -- but it means 36.11 carried
      * nothing forward, so mail somebody asked for is gone. Never silently. */
     if (tight) XI_LOGW("volume short of room: %s goes, the archive inside its budget", path);
-    if (!readable) XI_LOGE("evicting %s WITHOUT carry-forward: %s", path, strerror(errno));
+    if (!readable) {
+        XI_LOGE("evicting %s WITHOUT carry-forward: %s", path, strerror(errno));
+        xi_kc_restart(st);              /* what it held cannot be subtracted */
+    }
+    memset(&st->ev, 0, sizeof st->ev);
+    st->ev.on = true;
+    st->ev.purge = purge;
+    st->ev.tight = tight;
+    st->ev.readable = readable;
+    st->ev.first = first;
+    st->ev.seg_end = first + st->recs;
+    st->ev.i = first;
+    /* The size BEFORE anything is carried: what deleting it gives back. */
+    st->ev.seg_size = xi_file_size(path);
     uint32_t now = (uint32_t)time(NULL);
-    if (now < 1700000000u) now = 0;
-    int carried = 0;
-    /*
-     * Two passes, because 36.11 is an ORDER and not a set. Pass 1 carries what
-     * the station may not drop: mail for somebody who chose it, and spool its
-     * sender marked as mattering. Pass 2 carries everybody else's mail -- a
-     * favour -- and only while there is still room for it. One pass could not
-     * express that: it would either carry all mail or none, which is exactly
-     * the state this replaces.
-     */
+    st->ev.now = now < 1700000000u ? 0 : now;
     /* What the store will hold once this segment is gone. If that is still
      * over budget, class 2 is what pays: dropping other people's carried mail
-     * is the price of keeping the mail of stations that chose this one. */
-    const uint64_t used_now = xi_used_bytes(st);
-    const uint64_t after_evict = used_now > seg_size ? used_now - seg_size : 0;
-    /* A tight volume carries only what 36.11 keeps longest. */
-    const bool room_for_class2 = !tight && after_evict <= st->max_bytes;
-    const uint32_t seg_end = first + st->recs;
-    /* Other people's mail (class 2) is carried only as far as the segment
-     * still gives something back: half of it at most, counting what pass 1
-     * had to carry, the newest first. Carried whole, a store full of mail
-     * for strangers gave back six records of 256 per segment and retired
-     * the next one fifty seconds later, for ever (C3, 2026-11-23: 250 of
-     * 256 carried, the store held 48 s each time). */
-    uint32_t c2_seen = 0, c2_skip = 0, c2_at = 0;
-    for (int pass = 0; pass < 2 && readable; pass++) {
-        if (pass == 1 && purge) break;             /* a clear is one pass */
-        if (pass == 1) {
-            const uint32_t half = st->recs / 2u;
-            const uint32_t room = (uint32_t)carried < half ? half - (uint32_t)carried : 0u;
-            c2_skip = c2_seen > room ? c2_seen - room : 0u;
-            if (c2_skip)
-                XI_LOGI("evict: %u of %u carried-mail records let go to make room",
-                        (unsigned)c2_skip, (unsigned)c2_seen);
-        }
-        if (pass == 1 && !room_for_class2) {
-            XI_LOGI("evict: over budget after the segment goes - "
-                    "carried mail dropped, declared mail kept");
-            break;
-        }
-        xi_rec_t r;
-        for (uint32_t i = first; i < seg_end && i < st->written_end; i++) {
-            /* Writing a carried record may roll the active segment and take
-             * the cursor with it; xi_read_rec reopens it by name. */
-            xi_evict_breathe(st, i - first);
-            if (!xi_read_rec(st, i, &r)) continue;
-            uint32_t until = xi_rec_until(&r);
-            if (until && now && now > until) {                /* expired */
-                if (pass == 0 && (r.flags & XI_F_LEFT) && st->left_n) st->left_n -= 1;
-                continue;
-            }
-            int cls = xi_class_of(st, &r);
-            const int kind = xi_kind_of(st, &r);
-            if (purge) {
-                /* A clear: other people's records go, everything else is
-                 * carried -- every class of mail, whatever the budget. */
-                if (kind == XI_K_OTHERS) continue;
-                if (r.flags & XI_F_MAIL) xi_auth_add(st, r.from);
-                r.index = st->next_index++;
-                if (xi_write_rec(st, &r)) carried++;
-                continue;
-            }
-            /* What the owners wrote is carried in the first pass, whatever
-             * its class: a limit makes room from other people's records. */
-            if (kind == XI_K_MINE) cls = 3;
-            if (pass == 0 && cls == 2) { c2_seen += 1; continue; }  /* waits for pass 2 */
-            if (pass == 1 && cls != 2) continue;   /* already carried */
-            if (pass == 1) {
-                c2_at += 1;
-                if (c2_at <= c2_skip) {             /* the oldest go */
-                    if ((r.flags & XI_F_LEFT) && st->left_n) st->left_n -= 1;
-                    continue;
-                }
-            }
+     * is the price of keeping the mail of stations that chose this one. A
+     * tight volume carries only what 36.11 keeps longest. */
+    const uint64_t after_evict = used > st->ev.seg_size ? used - st->ev.seg_size : 0;
+    st->ev.room_c2 = !tight && after_evict <= st->max_bytes;
+    return true;
+}
 
-            /* What survives a full store: XPRS.md 36.11, which decides by
-             * class first and age second, and within a class the oldest
-             * goes first. The segment being retired IS the oldest, so the
-             * age half is answered by which segment this is; what is left
-             * is to carry the classes the section says to carry, and the
-             * spool is the class it says goes first.
-             *
-             * The spool used to be filtered by `urg:` here instead --
-             * `high` and `urgent` kept, the rest dropped. Section 13.5 is
-             * about what a CARRIER drops when its store is full of things
-             * to deliver; 36.11 is what an ARCHIVER drops from what it
-             * heard. Reading the first as the second ranked a segment's
-             * spool by a field almost nothing on the air sets, so what
-             * actually happened was that the whole spool went and the
-             * ranking never chose anything. */
-            /* ...and the identity of whoever wrote mail held here: a
-             * sealed letter opens only against its author's key, and the
-             * reader may arrive months after the author's last announcement
-             * went with the spool (seen on a C3, 2026-11-22: the mail was
-             * held and its author's key was gone within minutes). */
-            if (cls == 1 &&
-                !(r.type == XI_T_IDENTITY && xi_auth_has(st, r.from))) continue;
-
-            if (r.flags & XI_F_MAIL) xi_auth_add(st, r.from);
-            r.index = st->next_index++;
-            if (xi_write_rec(st, &r)) carried++;
-        }
-    }
+/* The segment is done with: delete it and move the oldest on. */
+static void xi_evict_finish(xprsidx_t *st)
+{
+    const uint32_t first = st->ev.first;
+    char path[96];
+    xi_seg_path(st, path, sizeof path, first);
     xi_read_close(st);
     unlink(path);
     st->nseg--;
-    st->used_bytes = st->used_bytes > seg_size ? st->used_bytes - seg_size : 0;
+    st->used_bytes = st->used_bytes > st->ev.seg_size ? st->used_bytes - st->ev.seg_size : 0;
     /* The next-lowest segment becomes the oldest. Probed with stat() rather
      * than walked with readdir(): the FAT VFS deadlocks a directory walk
      * against a concurrent writer on the same volume (docs/esp32.md), and
@@ -2389,15 +2493,129 @@ static bool xi_evict_locked(xprsidx_t *st)
     /* A dropped segment can take a callsign's last record with it, and the
      * cache cannot know which -- rebuild on the next ask. */
     st->dir_valid = false;
-    XI_LOGI("evicted seg_%u: %d mail record(s) carried forward", (unsigned)first,
-            carried);
+    XI_LOGI("evicted seg_%u: %d record(s) carried forward", (unsigned)first,
+            st->ev.carried);
     /* Not a census here. Reading every message this store holds, under the
      * lock, each time a segment goes is the stall this component was cured
      * of once already (a board that answered in twenty seconds, 2026-11-22).
      * The authors already known stay known: one whose mail has all gone
      * keeps its identity a while longer, which costs a record. What was
-     * left first-hand and not carried is counted off as it goes (above). */
+     * left first-hand and not carried is counted off as it goes (below). */
+    st->ev.on = false;
+}
+
+/* Over budget, short of room, or clearing? Retire the oldest segment,
+ * carrying mail forward (36.11), [budget] records per call. Writer task
+ * only, lock held. Returns true while there is work (call again). */
+static bool xi_evict_step(xprsidx_t *st, uint32_t budget)
+{
+    if (!st->ev.on && !xi_evict_begin(st)) return false;
+    /*
+     * Two passes, because 36.11 is an ORDER and not a set. Pass 1 carries what
+     * the station may not drop: mail for somebody who chose it, spool its
+     * sender marked as mattering, and what the owners wrote. Pass 2 carries
+     * everybody else's mail -- a favour -- and only while there is still room
+     * for it. A clear is one pass: other people's records go, everything
+     * else is carried, every class of mail, whatever the budget.
+     *
+     * Other people's mail (class 2) is carried only as far as the segment
+     * still gives something back: half of it at most, counting what pass 1
+     * had to carry, the newest first. Carried whole, a store full of mail
+     * for strangers gave back six records of 256 per segment and retired
+     * the next one fifty seconds later, for ever (C3, 2026-11-23: 250 of
+     * 256 carried, the store held 48 s each time).
+     */
+    xi_rec_t r;
+    uint32_t done = 0;
+#ifdef XPRSIDX_HOST_TEST
+    const int64_t t0 = 0;
+#else
+    const int64_t t0 = esp_timer_get_time();
+#endif
+    while (done < budget && !xi_slice_over(st, t0, done)) {
+        if (!st->ev.readable || st->ev.i >= st->ev.seg_end || st->ev.i >= st->written_end) {
+            /* End of a pass. */
+            if (st->ev.readable && st->ev.pass == 0 && !st->ev.purge) {
+                st->ev.pass = 1;
+                st->ev.i = st->ev.first;
+                const uint32_t half = st->recs / 2u;
+                const uint32_t room = (uint32_t)st->ev.carried < half
+                                    ? half - (uint32_t)st->ev.carried : 0u;
+                st->ev.c2_skip = st->ev.c2_seen > room ? st->ev.c2_seen - room : 0u;
+                if (st->ev.c2_skip)
+                    XI_LOGI("evict: %u of %u carried-mail records let go to make room",
+                            (unsigned)st->ev.c2_skip, (unsigned)st->ev.c2_seen);
+                if (!st->ev.room_c2) {
+                    XI_LOGI("evict: over budget after the segment goes - "
+                            "carried mail dropped, declared mail kept");
+                    st->ev.i = st->ev.seg_end;           /* pass 2 skipped */
+                }
+                continue;
+            }
+            xi_evict_finish(st);
+            return true;
+        }
+        const uint32_t i = st->ev.i++;
+        done++;
+        if (!xi_read_rec(st, i, &r)) continue;
+        const int pass = st->ev.pass;
+        /* Every record of the segment is read once in the first pass: what
+         * the count knew of it goes now, and what is carried is counted
+         * again under its new index. */
+        if (pass == 0 && xi_kc_counted(st, i)) xi_kc_note(st, &r, -1);
+        uint32_t until = xi_rec_until(&r);
+        if (until && st->ev.now && st->ev.now > until) {            /* expired */
+            if (pass == 0 && (r.flags & XI_F_LEFT) && st->left_n) st->left_n -= 1;
+            continue;
+        }
+        int cls = xi_class_of(st, &r);
+        const int kind = xi_kind_of(st, &r);
+        if (st->ev.purge) {
+            if (kind == XI_K_OTHERS) continue;
+            if (r.flags & XI_F_MAIL) xi_auth_add(st, r.from);
+            r.index = st->next_index++;
+            if (xi_write_rec(st, &r)) st->ev.carried++;
+            continue;
+        }
+        /* What the owners wrote is carried in the first pass, whatever
+         * its class: a limit makes room from other people's records. */
+        if (kind == XI_K_MINE) cls = 3;
+        if (pass == 0 && cls == 2) { st->ev.c2_seen += 1; continue; }  /* waits for pass 2 */
+        if (pass == 1 && cls != 2) continue;   /* already carried */
+        if (pass == 1) {
+            st->ev.c2_at += 1;
+            if (st->ev.c2_at <= st->ev.c2_skip) {             /* the oldest go */
+                if ((r.flags & XI_F_LEFT) && st->left_n) st->left_n -= 1;
+                continue;
+            }
+        }
+        /* What survives a full store: XPRS.md 36.11, which decides by
+         * class first and age second, and within a class the oldest goes
+         * first. The segment being retired IS the oldest, so the age half
+         * is answered by which segment this is; what is left is to carry
+         * the classes the section says to carry, and the spool is the class
+         * it says goes first. (The spool used to be filtered by `urg:`,
+         * which is 13.5's rule for a CARRIER, not 36.11's for an archiver.)
+         * ...and the identity of whoever wrote mail held here: a sealed
+         * letter opens only against its author's key, and the reader may
+         * arrive months after the author's last announcement went with the
+         * spool (seen on a C3, 2026-11-22). */
+        if (cls == 1 &&
+            !(r.type == XI_T_IDENTITY && xi_auth_has(st, r.from))) continue;
+        if (r.flags & XI_F_MAIL) xi_auth_add(st, r.from);
+        r.index = st->next_index++;
+        if (xi_write_rec(st, &r)) st->ev.carried++;
+    }
     return true;
+}
+
+/* The whole of it, for the callers that may block (the host, which has no
+ * writer task). */
+static bool xi_evict_locked(xprsidx_t *st)
+{
+    bool any = false;
+    while (xi_evict_step(st, UINT32_MAX)) any = true;
+    return any;
 }
 
 void xprsindex_set_own(xprsidx_t *st, const char *call)
@@ -2457,51 +2675,26 @@ void xprsindex_set_mine(xprsidx_t *st, bool (*mine)(const char *from))
     if (!st) return;
     XI_LOCK(st);
     st->mine = mine;
+    st->kc_go = true;          /* the walk may count now: it knows who "mine" is */
     XI_UNLOCK(st);
 }
 
-/* Eight records a lock: the web server's one task waits at most that long
- * for the store (see xi_evict_breathe). */
-#define XI_TALLY_PER_LOCK 8u
-
-bool xprsindex_tally_step(xprsidx_t *st, xprsidx_tally_t *t, uint32_t max)
+bool xprsindex_kinds(xprsidx_t *st, xprsidx_tally_t *out)
 {
-    if (!t) return true;
-    if (!st || !st->ready) return true;
-    xi_rec_t r;
-    uint32_t done = 0;
-    while (done < max) {
-        XI_LOCK(st);
-        if (!t->started) {
-            t->started = true;
-            t->cursor = st->oldest_first;
-            /* Only what was there when the walk began: a record eviction
-             * carries forward meanwhile gets a new index past this, and
-             * counting it there too counted it twice (a C3 said 1051 mail
-             * records of 750). */
-            t->end = st->written_end < st->next_index ? st->written_end : st->next_index;
-        }
-        if (t->cursor < st->oldest_first) t->cursor = st->oldest_first; /* evicted meanwhile */
-        if (done == 0) xi_sync(st);
-        uint32_t end = t->end;
-        for (uint32_t k = 0; k < XI_TALLY_PER_LOCK && done < max && t->cursor < end;
-             k++, done++, t->cursor++) {
-            if (!xi_read_rec(st, t->cursor, &r)) continue;
-            switch (xi_kind_of(st, &r)) {
-            case XI_K_MINE:   t->mine_n++;   t->mine_b += xi_rec_cost(&r);   break;
-            case XI_K_MAIL:   t->mail_n++;   t->mail_b += xi_rec_cost(&r);   break;
-            case XI_K_OTHERS: t->others_n++; t->others_b += xi_rec_cost(&r); break;
-            default: break;
-            }
-        }
-        bool finished = t->cursor >= end;
-        XI_UNLOCK(st);
-        if (finished) return true;
-#ifndef XPRSIDX_HOST_TEST
-        vTaskDelay(1);
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    if (!st || !st->ready) return false;
+    XI_LOCK(st);
+#ifdef XPRSIDX_HOST_TEST
+    /* No writer task on the host: the walk happens here. */
+    while (!st->kc_valid && xi_kc_walk(st, UINT32_MAX)) {}
 #endif
-    }
-    return false;
+    out->mine_n = st->kc_n[XI_K_MINE];     out->mine_b = st->kc_b[XI_K_MINE];
+    out->mail_n = st->kc_n[XI_K_MAIL];     out->mail_b = st->kc_b[XI_K_MAIL];
+    out->others_n = st->kc_n[XI_K_OTHERS]; out->others_b = st->kc_b[XI_K_OTHERS];
+    bool valid = st->kc_valid;
+    XI_UNLOCK(st);
+    return valid;
 }
 
 bool xprsindex_clear_others(xprsidx_t *st)
@@ -2612,6 +2805,7 @@ void xprsindex_close(xprsidx_t *st)
     if (st->decl_dirty) xi_decl_save(st);
     if (st->reg_dirty) xi_reg_save(st);
     if (st->served_dirty) xi_served_save(st);
+    xi_kc_save(st);
     xi_zone_flush(st);
     xi_tail_close(st);
     xi_read_close(st);
@@ -2679,8 +2873,11 @@ static int xi_queue_rec(xprsidx_t *st, const xi_rec_t *r)
     if (judged.type == XI_T_MAILBOX && (judged.flags & XI_F_VERIFIED))
         xi_decl_note_rec(st, &judged);
     bool ok = xi_write_rec_fwd(st, &judged);
-    /* No writer task on the host: retention housekeeping runs inline. */
-    while (xi_evict_locked(st)) {}
+    /* No writer task on the host: retention housekeeping runs inline --
+     * in xi_add_locked, once this record's index is spent. Here, a carried
+     * record took the very index the caller was about to spend and the two
+     * shared a slot (a host-only fault: the device's writer evicts after
+     * the accept has moved next_index on). */
     if (st->decl_dirty) xi_decl_save(st);
     if (st->reg_dirty) xi_reg_save(st);
     if (st->served_dirty) xi_served_save(st);
@@ -2850,6 +3047,9 @@ static int xi_add_locked(xprsidx_t *st, const char *wire, int len,
     }
     st->next_index++;
     st->count++;
+#ifdef XPRSIDX_HOST_TEST
+    while (xi_evict_locked(st)) {}
+#endif
     return XI_ADD_STORED;
 }
 
@@ -2984,6 +3184,7 @@ static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
     st->active_end += n;
     st->used_bytes += n;
     if (r.index + 1 > st->written_end) st->written_end = r.index + 1;
+    if (r.index >= st->kc_end) xi_kc_note(st, &r, +1);
 
     /* Indexes AFTER the record: they are derived, so a power cut between the
      * two leaves them short and rebuildable rather than pointing at nothing. */
@@ -3329,7 +3530,8 @@ static void xi_writer_task(void *arg)
     xprsidx_t *st = (xprsidx_t *)arg;
     for (;;) {
         /* The tick is the floor, not the only wake: a filling ring notifies. */
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(XI_DRAIN_EVERY_MS));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(st->busy ? XI_BUSY_EVERY_MS
+                                                         : XI_DRAIN_EVERY_MS));
         if (st->closing) {                /* close() wants the store back */
             st->writer_gone = true;
             vTaskDelete(NULL);
@@ -3376,20 +3578,35 @@ static void xi_writer_task(void *arg)
             XI_UNLOCK(st);
         }
         /* Housekeeping also when nothing was written: a clear asked for,
-         * or a budget lowered, is met on this pass, not the next packet's. */
-        if (n || st->purge_upto || st->trim) {
+         * a budget lowered, a retirement under way or the kinds still being
+         * counted go on at once, not with the next packet. */
+        if (n || st->purge_upto || st->trim || st->ev.on ||
+            (!st->kc_valid && st->kc_go)) {
             XI_LOCK(st);
-            xi_sync_card(st);
-            /* Over budget? One segment per pass keeps the card burst short
-             * (36.11: mail carries forward, the spool goes first). Once it
-             * has nothing to give, a lowered budget waits for writes again. */
-            if (!xi_evict_locked(st)) st->trim = false;
+            if (n) xi_sync_card(st);
+            /* Over budget? One slice of a retirement per pass, so what was
+             * heard meanwhile is written first (36.11: mail carries forward,
+             * the spool goes first). Once it has nothing to give, a lowered
+             * budget waits for writes again. */
+            if (!xi_evict_step(st, UINT32_MAX)) st->trim = false;
+            /* And a slice of the first count, whether or not a retirement
+             * is under way: on a store that sits at its budget one always
+             * is, and the count waited behind it for ever (C3). */
+            xi_kc_walk(st, UINT32_MAX);
             if (st->decl_dirty) xi_decl_save(st);
-    if (st->served_dirty) xi_served_save(st);
             if (st->reg_dirty) xi_reg_save(st);
             if (st->served_dirty) xi_served_save(st);
+            uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+            if (st->kc_dirty && now_ms - st->kc_saved_ms > 60000u) {
+                xi_kc_save(st);
+                st->kc_saved_ms = now_ms;
+            }
             XI_UNLOCK(st);
         }
+        /* Work left: come back after a breath, not after the drain period.
+         * The breath is what lets the receive path's records in. */
+        st->busy = st->purge_upto || st->trim || st->ev.on ||
+                   (!st->kc_valid && st->kc_go);
     }
 }
 #endif

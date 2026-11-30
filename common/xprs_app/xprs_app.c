@@ -7975,16 +7975,27 @@ static void zapi_mb(char *out, size_t cap, uint64_t bytes)
     else snprintf(out, cap, "%u.%u", (unsigned)(tenths / 10), (unsigned)(tenths % 10));
 }
 
-/* cmd:zstore (xdiag_cfg_t.zstore). Runs on idx_task, the store's owner. */
+/* MB rounded up to the tenth, for "at least". */
+static void zapi_mb_up(char *out, size_t cap, uint64_t bytes)
+{
+    zapi_mb(out, cap, bytes + (1024u * 1024u) / 10u - 1u);
+}
+
+/* cmd:zstore (xdiag_cfg_t.zstore). Runs on idx_task, the store's owner.
+ * Answers from the store's running count of its kinds (xprsindex_kinds):
+ * one frame, at once -- except in the first minutes after a boot whose
+ * count was not saved, when it says 202 and answers when counted. */
 static int zapi_store(const char *zd, int step, xz_t *z, char *m, int mcap)
 {
-    static xprsidx_tally_t tally;
     static bool clearing;
+    static uint64_t limit_bytes;       /* a limit waiting for the count */
     xprsidx_t *st = s_idx_none ? NULL : s_index;
     if (step == 0) {
         char v[16], c[16];
         bool want_limit = xz_get(zd, "limit", v, sizeof v);
         bool want_clear = xz_get(zd, "clear", c, sizeof c);   /* "others": xprs_diag checked */
+        clearing = false;
+        limit_bytes = 0;
         if ((want_limit || want_clear) && !st) {
             snprintf(m, mcap, "the archiver is off here");
             return 501;
@@ -7997,43 +8008,66 @@ static int zapi_store(const char *zd, int step, xz_t *z, char *m, int mcap)
                 snprintf(m, mcap, "limit is in MB, more than 0");
                 return 400;
             }
-            uint64_t bytes = (uint64_t)(mb * 1024.0 * 1024.0);
-            if (!max || bytes > max) {
+            limit_bytes = (uint64_t)(mb * 1024.0 * 1024.0);
+            if (!max || limit_bytes > max) {
                 char mx[16];
                 zapi_mb(mx, sizeof mx, max);
                 snprintf(m, mcap, "at most %s MB", mx);
                 return 400;
             }
-            char kb[24];
-            snprintf(kb, sizeof kb, "%llu", (unsigned long long)((bytes + 1023u) / 1024u));
-            xcfg_set("index_kb", kb);
-            s_idx_budget = idx_budget_now();
-            xprsindex_set_max_bytes(st, s_idx_budget);
-            ESP_LOGW(TAG, "cmd:zstore: archive limit now %llu bytes",
-                     (unsigned long long)s_idx_budget);
         }
-        clearing = false;
         if (want_clear) {
-            xprsindex_clear_others(st);       /* false: one already running */
+            /* Taken, said at once; the work starts on the next tick. */
             clearing = true;
-            ESP_LOGW(TAG, "cmd:zstore: clearing other people's records");
+            return 202;
         }
-        memset(&tally, 0, sizeof tally);
-        if (clearing) return 202;
+    }
+    if (clearing && step == 1) {
+        xprsindex_clear_others(st);           /* false: one already running */
+        ESP_LOGW(TAG, "cmd:zstore: clearing other people's records");
+        return 202;
     }
     if (clearing && xprsindex_clearing(st)) return 202;
-    /* The count reads every record: on the C3's flash that is ~100 ms a
-     * record, a minute or two for a full store. So the asker hears 202
-     * (taken) at once, and the items when the count is done. */
-    if (st && !xprsindex_tally_step(st, &tally, 48)) return 202;
+
+    xprsidx_tally_t k;
+    if (st && !xprsindex_kinds(st, &k)) return 202;   /* first count since boot */
+
+    if (limit_bytes) {
+        /*
+         * A lower limit is met by eviction, which may let other people's
+         * held mail go when the store is still over (class 2, 36.11). That
+         * mail is what a message left with this station is (app
+         * store-and-forward.md 5.5, rule 2: any station keeps other
+         * people's mail): so a limit is refused below what the mail and
+         * the owners' records need, plus the segment being written, which
+         * cannot be retired (an eighth of what the volume can give, as
+         * xprsindex_seg_records sizes it).
+         */
+        uint64_t need = k.mail_b + k.mine_b + idx_budget_max() / 8u;
+        uint64_t want = limit_bytes;
+        limit_bytes = 0;
+        if (want < need) {
+            char mn[16];
+            zapi_mb_up(mn, sizeof mn, need);
+            snprintf(m, mcap, "at least %s MB: the mail held here needs it", mn);
+            return 400;
+        }
+        char kb[24];
+        snprintf(kb, sizeof kb, "%llu", (unsigned long long)((want + 1023u) / 1024u));
+        xcfg_set("index_kb", kb);
+        s_idx_budget = idx_budget_now();
+        xprsindex_set_max_bytes(st, s_idx_budget);
+        ESP_LOGW(TAG, "cmd:zstore: archive limit now %llu bytes",
+                 (unsigned long long)s_idx_budget);
+    }
 
     zapi_vol(z, s_idx_own_flash ? "flash" : "sd", "/idx");
     if (s_idx_own_flash) zapi_vol(z, "sd", "/sdcard");
     if (!st) return 200;
     xz_putn(z, "limit", s_idx_budget);
-    zapi_rows(z, "mine", tally.mine_n, tally.mine_b);
-    zapi_rows(z, "others", tally.others_n, tally.others_b);
-    zapi_rows(z, "mail", tally.mail_n, tally.mail_b);
+    zapi_rows(z, "mine", k.mine_n, k.mine_b);
+    zapi_rows(z, "others", k.others_n, k.others_b);
+    zapi_rows(z, "mail", k.mail_n, k.mail_b);
     xprsidx_stats_t xs;
     xprsindex_stats(st, &xs);
     uint64_t room = s_idx_budget > xs.used_bytes ? s_idx_budget - xs.used_bytes : 0;

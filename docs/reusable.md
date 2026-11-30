@@ -225,11 +225,16 @@ reuse potential.
   items. Any new answer of `name=value/value` items, and any new page of
   them, goes through these; `zanswer()` in xprs_diag.c sends a filled list
   as 206...200 frames, metered when it is more than one.
-- **`xprsindex_tally_step` / `xprsindex_clear_others` and `xi_kind_of`
-  (`xprs_index`)** -- the store as an owner sees it: mine, mail, others.
-  The kind is decided in one place (`xi_kind_of`), which eviction, the
-  tally and the clear all use; a new "what may go" rule belongs there.
-  The tally walks a few records a lock, never the whole store at once.
+- **`xprsindex_kinds` / `xprsindex_clear_others` and `xi_kind_of`
+  (`xprs_index`)** -- the store as an owner sees it: mine, mail, others,
+  counted as records are written and retired (`xi_kc_note`), saved in
+  kinds.txt. The kind is decided in one place (`xi_kind_of`), which
+  eviction, the count and the clear all use; a new "what may go" rule
+  belongs there.
+- **`xi_evict_step(st, budget)` (`xprs_index`)** -- retiring a segment as
+  a job, a few records per call, so the writer drains the queue in
+  between. Anything new that rewrites the store (a migration, a re-key)
+  should be a job like it, never a loop that holds the writer.
 - **`idx_budget_now()` / `idx_budget_max()` in `xprs_app.c`** -- the
   archive's budget, with the owner's `index_kb` limit applied; every
   place that sizes or caps the archive calls it rather than

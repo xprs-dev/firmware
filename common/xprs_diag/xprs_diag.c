@@ -1163,7 +1163,9 @@ static void zstore_tick(uint32_t now_ms)
             air_result(s_zw.from, s_zw.bearer, s_zw.id, 202, NULL, NULL);
             if (s_zw.act) xauth_remember(s_zw.id, 202);
         }
-        if (now_ms - s_zw.since_ms > 15u * 60u * 1000u) {
+        /* A clear retires the store a slice at a time, so that nothing
+         * heard meanwhile is dropped: on a full card that is long. */
+        if (now_ms - s_zw.since_ms > 60u * 60u * 1000u) {
             s_zw.working = false;
             air_result(s_zw.from, s_zw.bearer, s_zw.id, 500, NULL, "it is taking too long");
         }
