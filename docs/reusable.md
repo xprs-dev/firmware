@@ -136,6 +136,16 @@ reuse potential.
   Any future Meshtastic reader (a status page, the app over a serial node)
   uses these, not a second decoder. `pb_u32`/`pb_float` beside them read a
   field whichever of varint/fixed32 it came as.
+- **`mt_position_encode()` / `mt_pos_from_xprs()` / `mt_pos_bits()`** —
+  `common/xprs_meshtastic/mt_wire.c`. The reverse of the decoder: an XPRS
+  `pos:` (readable digits only, bars never read) and `acc:` as a Meshtastic
+  Position no sharper than what was published, cut the way Meshtastic cuts
+  (`precision_bits`, middle of the step). Any other bridge that places an
+  XPRS callsign on a foreign map (MeshCore adverts carry lat/lon too) starts
+  from `mt_pos_bits`' table, not a new one.
+- **`MT_XPRS_VERIFIED` offer** — `index_verifier` in `xprs_app.c` hands
+  every packet that verified to the bridge again; the place to hang any
+  "act only on signed claims" rule for another network.
 - **Observation pieces without `%f` or libm** — `mt_mesh.c`: `put_dec()`
   (a scaled integer written with N decimals, sign-correct), `round_div()`,
   `tenths()` (float in range to x10, NaN refused), `put_dist()` (`730m`,

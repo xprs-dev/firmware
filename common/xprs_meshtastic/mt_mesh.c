@@ -1371,6 +1371,161 @@ static int date_prefix(mt_mesh_t *m, uint32_t t, uint32_t utc, char *out, int ca
     return snprintf(out, (size_t)cap, "[%02d:%02d%s] ", hh, mm, known ? "" : "Z");
 }
 
+/* ── Positions out (XPRS.md 9.11.5) ───────────────────────────────────── */
+
+/* An acc: value in metres (XPRS.md 15.9: m, km, ft, mi, nmi; bare is
+ * metres); 0 when it is not one. */
+static uint32_t acc_metres(const char *v, int n)
+{
+    uint32_t whole = 0, frac = 0, fdiv = 1;
+    int i = 0;
+    while (i < n && v[i] >= '0' && v[i] <= '9' && whole < 100000000u)
+        whole = whole * 10 + (uint32_t)(v[i++] - '0');
+    if (i < n && v[i] == '.') {
+        i++;
+        while (i < n && v[i] >= '0' && v[i] <= '9' && fdiv < 1000) {
+            frac = frac * 10 + (uint32_t)(v[i++] - '0');
+            fdiv *= 10;
+        }
+        while (i < n && v[i] >= '0' && v[i] <= '9') i++;
+    }
+    const char *u = v + i;
+    int un = n - i;
+    uint32_t mul = 1000, div = 1000;            /* metres, in thousandths */
+    if (un == 2 && !memcmp(u, "km", 2)) mul = 1000000;
+    else if (un == 2 && !memcmp(u, "ft", 2)) mul = 305;
+    else if (un == 2 && !memcmp(u, "mi", 2)) mul = 1609344;
+    else if (un == 3 && !memcmp(u, "nmi", 3)) mul = 1852000;
+    else if (!(un == 0 || (un == 1 && u[0] == 'm'))) return 0;
+    uint64_t t = (uint64_t)whole * mul + (uint64_t)frac * mul / fdiv;
+    return (uint32_t)((t + div - 1) / div);
+}
+
+static void pos_clear(mt_mesh_t *m, mt_vnode_t *v)
+{
+    if (!v->pos_bits) return;
+    v->pos_bits = 0;
+    m->st.pos_cleared++;
+}
+
+/* A callsign's own position, from a packet whose signature checked out
+ * (MT_XPRS_VERIFIED): only what it published itself, undirected and not
+ * local; pos:- -- or a beacon or observation without pos: -- withdraws
+ * it. Kept on its virtual node, which exists because the same packet was
+ * offered as heard first; a callsign this bridge holds no node for is
+ * nobody it would speak for. */
+static void pos_take(mt_mesh_t *m, const xprs_t *p, const char *f, int fn)
+{
+    char bare[12];
+    if (bare_upper(f, fn, bare, sizeof bare) < 3) return;
+    mt_vnode_t *v = vnode_by_num(m, mt_node_of_call(bare, (int)strlen(bare)));
+    if (!v || v->num == m->self) return;          /* ours: ops.self_pos */
+    int n;
+    if (xprs_get(p, "d", &n)) return;              /* said to one, not to all */
+    if (!xprs_reach_admits(xprs_scope_reach(p), XPRS_REACH_REGIONAL)) return;
+    const char *pv = xprs_get(p, "pos", &n);
+    if (!pv) {
+        char type[16];
+        xprs_type(p, type, sizeof type);
+        if (!strcmp(type, "service") || !strcmp(type, "observation"))
+            pos_clear(m, v);
+        return;
+    }
+    if (n == 1 && pv[0] == '-') {
+        pos_clear(m, v);
+        return;
+    }
+    int an;
+    const char *av = xprs_get(p, "acc", &an);
+    uint32_t acc = av ? acc_metres(av, an) : 0;
+    int32_t la, lo;
+    uint32_t b;
+    if (!mt_pos_from_xprs(pv, n, acc, &la, &lo, &b)) return;
+    v->lat_i = la;
+    v->lon_i = lo;
+    v->pos_bits = (uint8_t)b;
+}
+
+/* One Position for one of our nodes, a broadcast from that node. The id is
+ * the content and the hour, so every bridge that carries the same callsign
+ * airs the same frame in the same hour and the second cancels on hearing
+ * the first. */
+static void pos_air(mt_mesh_t *m, mt_vnode_t *v, uint32_t now)
+{
+    uint8_t pl[40];
+    int pn = mt_position_encode(v->lat_i, v->lon_i, v->pos_bits, pl, sizeof pl);
+    if (pn < 0) return;
+    uint32_t utc = m->ops.utc_now ? m->ops.utc_now(m->ops.ctx) : 0;
+    uint32_t key[2] = { v->num, utc ? utc / 3600u : 0x80000000u | (now / 3600000u) };
+    uint32_t id = h4(m, "XPRS/mt/pos", pl, pn, key, (int)sizeof key);
+    bool other = seen_has(m, v->num, id, now);    /* another bridge aired it */
+    if (!other) {
+        if (!bcast_take(m, now)) {
+            m->st.pos_capped++;
+            return;
+        }
+        mt_data_t d = { 0 };
+        d.portnum = MT_PORT_POSITION;
+        d.payload = pl;
+        d.payload_len = pn;
+        d.has_bitfield = true;                    /* regional: never to MQTT */
+        d.bitfield = 0;
+        int n = lf_frame(m, MT_BROADCAST, v->num, id, false, &d);
+        if (!n) return;
+        seen_add(m, v->num, id, now);
+        if (!q_push(m, m->frame, n, MT_PRIO_OWN, own_delay(m), v->num, id)) return;
+        m->st.pos_out++;
+        mlog(m, "mt: position of %s as %08x/%08x (%u bits)", v->call,
+             (unsigned)v->num, (unsigned)id, (unsigned)v->pos_bits);
+    }
+    v->sent_lat = v->lat_i;
+    v->sent_lon = v->lon_i;
+    v->sent_bits = v->pos_bits;
+    v->pos_sent_ms = now ? now : 1;
+}
+
+/* Now and then: our own position from the station, then at most one
+ * Position aired per look -- ours, or that of a callsign whose words went
+ * onto Meshtastic here within the hour -- when it is new, changed, or
+ * an hour old. A node says who it is (NodeInfo) before where it is. */
+static void pos_look(mt_mesh_t *m, uint32_t now)
+{
+    if (m->pos_look_ms && since(now, m->pos_look_ms) < (int32_t)MT_POS_LOOK_MS) return;
+    m->pos_look_ms = now ? now : 1;
+    if (since(now, m->boot_ms) < (int32_t)MT_MIRROR_SETTLE_MS) return;
+    mt_vnode_t *own = vnode_by_num(m, m->self);
+    if (own && m->ops.self_pos) {
+        char pv[64];
+        uint32_t acc = 0;
+        int32_t la, lo;
+        uint32_t b;
+        if (m->ops.self_pos(m->ops.ctx, pv, (int)sizeof pv, &acc) &&
+            mt_pos_from_xprs(pv, (int)strlen(pv), acc, &la, &lo, &b)) {
+            own->lat_i = la;
+            own->lon_i = lo;
+            own->pos_bits = (uint8_t)b;
+        } else {
+            pos_clear(m, own);
+        }
+    }
+    uint32_t utc = m->ops.utc_now ? m->ops.utc_now(m->ops.ctx) : 0;
+    int32_t every = (int32_t)((uint32_t)m->cfg.pos_min * 60000u);
+    for (int i = 0; i < MT_VNODES; i++) {
+        mt_vnode_t *v = &m->vnodes[i];
+        if (!v->seen_ms || !v->pos_bits || !v->announced_ms) continue;
+        if (v->num != m->self &&
+            (!utc || !v->crossed_ms || since(now, v->crossed_ms) >= (int32_t)MT_POS_ACTIVE_MS))
+            continue;
+        bool changed = !v->pos_sent_ms || v->sent_lat != v->lat_i ||
+                       v->sent_lon != v->lon_i || v->sent_bits != v->pos_bits;
+        if (v->pos_sent_ms &&
+            since(now, v->pos_sent_ms) < (changed ? (int32_t)MT_POS_GAP_MS : every))
+            continue;
+        pos_air(m, v, now);
+        return;
+    }
+}
+
 void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin)
 {
     if (!m || !wire || len <= 0 || len > XPRS_MAX_WIRE) return;
@@ -1383,6 +1538,10 @@ void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin)
     /* What came from the mesh never goes back to it, whoever translated it. */
     if (mt_node_of_mtcall(f, fn, &mtnode) || xprs_get(p, "zmid", &vn)) return;
     if (!xprs_is_station(f, fn)) return;
+    if (origin == MT_XPRS_VERIFIED) {
+        if (m->cfg.bridge) pos_take(m, p, f, fn);
+        return;
+    }
 
     uint32_t now = m->ops.now_ms();
     mt_vnode_t *sv = vnode_learn(m, f, fn, now);
@@ -1549,6 +1708,7 @@ void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin)
     if (seen_has(m, sv->num, id, now)) return;   /* another bridge did it */
 
     sv->announce_due = true;             /* nodeinfo_if_stale, on the tick */
+    sv->crossed_ms = now ? now : 1;      /* its position may follow (pos_look) */
     idmap_put(m, id, xid);
     m->st.text_out++;
     mlog(m, "mt: %s %s -> %08x as %08x/%08x (%s)", react ? "like" : "text",
@@ -1606,6 +1766,7 @@ void mt_mesh_tick(mt_mesh_t *m, uint32_t now)
         p->due = false;
         pend_air(m, p);
     }
+    if (m->cfg.bridge) pos_look(m, now);
 
     if (m->vnodes_dirty && m->ops.vnodes_save &&
         (!m->vnodes_saved_ms || since(now, m->vnodes_saved_ms) > 60000)) {
@@ -1735,6 +1896,7 @@ void mt_mesh_init(mt_mesh_t *m, const mt_mesh_ops_t *ops,
     m->ops = *ops;
     m->cfg = *cfg;
     if (!m->cfg.nodeinfo_min) m->cfg.nodeinfo_min = 180;
+    if (!m->cfg.pos_min) m->cfg.pos_min = MT_POS_EVERY_MIN;
     bare_upper(own_call, (int)strlen(own_call), m->call, sizeof m->call);
     snprintf(m->nick, sizeof m->nick, "%s", own_nick ? own_nick : "");
     m->self = mt_node_of_call(m->call, (int)strlen(m->call));

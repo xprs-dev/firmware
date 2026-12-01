@@ -606,9 +606,9 @@ firmware answers a NodeInfo REQUEST from one node only once in 12 hours.
 ### Positions and telemetry (adopted 2026-11-30)
 
 A Meshtastic node's Position (portnum 3) and Telemetry (portnum 67)
-broadcasts become one unsigned `t:observation` of that node, one way only:
-nothing new is aired on LoRa for it, and no XPRS position or reading goes
-onto Meshtastic. The decoders (`mt_position_decode`, `mt_telemetry_decode`
+broadcasts become one unsigned `t:observation` of that node: nothing new is
+aired on LoRa for it. The other direction, our positions onto Meshtastic,
+is the next section. The decoders (`mt_position_decode`, `mt_telemetry_decode`
 in `mt_wire.c`) are written from the public field numbers like the rest,
 skip every field and every telemetry arm they do not read by its wire type,
 and refuse a truncated or malformed payload without reading past it. The
@@ -670,6 +670,55 @@ nearest the node says.
   (`mt_bridge`), like every translation.
 - **Counted** in `/api/status` `lora.mt.obs` as one array, to spare the
   2 KB status buffer: `[out, capped, mqtt, stale, no_clock, settling, bad]`.
+
+### Positions out (adopted 2026-12-01)
+
+The other way: a Meshtastic user sees where the XPRS side is, on their map,
+from the same nodes they already see us as (XPRS.md 9.11.5). Readings do not
+go out, only positions.
+
+- **Whose.** The station's own, from its node, when its page shares one
+  (`ops.self_pos`, the barred `pos:` and `acc:` its beacon carries,
+  `xwc_station_pos`). And an XPRS callsign's own, from its virtual node,
+  while its words went onto Meshtastic through this bridge in the last hour
+  (`MT_POS_ACTIVE_MS`): a person writing to the channel shows on the map
+  beside their words, a person merely heard does not.
+- **Only what they published, signed.** A position is taken only from a
+  packet whose signature verified against its author's key: the station
+  offers each one again as `MT_XPRS_VERIFIED` from the index's verifier
+  (`index_verifier`, idx_task), after the ordinary `MT_XPRS_HEARD` offer.
+  Anybody can write `pos:` under someone else's name; nobody can sign it.
+  Never from a directed packet (`d:`), never from `scope:local`, never from
+  what came from Meshtastic (`MT...`, `zmid:`). `pos:-`, or a
+  `t:service`/`t:observation` of that callsign without `pos:`, withdraws it
+  (`pos_cleared`): sharing switched off stops at the next beacon.
+- **Never sharper than its public digits.** `mt_pos_from_xprs` reads only
+  the readable decimals (hidden ones, the bars, are not read), takes the
+  middle of the square they name, and cuts it to the coarsest
+  `precision_bits` step that still covers that square, or the `acc:`
+  radius when that is coarser (`mt_pos_bits`): 0 decimals 8 bits (~186 km),
+  1 -> 12 (~12 km), 2 -> 15 (~1.5 km), 3 -> 18 (~180 m), 4 or more -> 22
+  (~11 m); then, as Meshtastic's own firmware does, it stands in the middle
+  of that step. The frame carries latitude, longitude, `location_source`
+  MANUAL and `precision_bits`: no altitude, no time (so every bridge builds
+  the same bytes), never `want_response` (which would make the whole
+  channel answer), never OK-to-MQTT.
+- **When.** After the node's NodeInfo has gone out; then when the square
+  changes (but not twice inside `MT_POS_GAP_MS`, 5 min) and otherwise every
+  `mt_pos_min` (60 min; Meshtastic's own default is 15). The tick looks every
+  30 s and airs at most one Position per look. A person's position also
+  needs the clock, like every heard packet that crosses (the mirror gate);
+  the station's own does not.
+- **One frame for all bridges.** The id is a hash of the payload, the node
+  and the UTC hour, so two bridges that carry the same callsign in the same
+  hour air the same frame, and the second cancels on hearing the first.
+- **Airtime.** About 40 bytes, half a second at LongFast, charged to the
+  bridge's broadcast hour (`mt_bcast_hr`) but not to the person's share of
+  four; held ones count as `pos_capped` and go at the next look.
+- **Counted** in `/api/status` `lora.mt.pos`: `[out, capped, cleared]`.
+- **Known gap.** A phone whose device has its own X3 publishes its place on
+  the X3's observation, not the person's X1; until one of those packets
+  names the person, the person's words cross without a position.
 
 ### What crosses: the Regional room, and a share each
 
@@ -1250,6 +1299,7 @@ serial. The radio settings are one section, and each bridge has its own.
 | | `bridge` | `mt_bridge` | `yes` | translate both ways; adds `meshtastic` to `serve:` |
 | | `broadcasts_per_hour` | `mt_bcast_hr` | 12 | XPRS broadcasts mirrored onto LongFast |
 | | `nodeinfo_min` | `mt_ni_min` | 180 | how often our nodes re-announce |
+| | `pos_min` | `mt_pos_min` | 60 | how often a position of ours is re-aired (sooner when it changes) |
 | `[meshcore]` | `repeat` | `mc_repeat` | `yes` | relay MeshCore frames |
 | | `bridge` | `mc_bridge` | `yes` | translate both ways; adds `meshcore` to `serve:` |
 | | `broadcasts_per_hour` | `mc_bcast_hr` | 12 | XPRS broadcasts mirrored onto the public channel |

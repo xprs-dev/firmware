@@ -52,6 +52,11 @@ enum {
     MT_XPRS_OWN   = 1,  /* this station's own, or handed to it to air (a
                            phone on BLE, the local UI): the one case where
                            a refusal is said out loud */
+    MT_XPRS_VERIFIED = 2, /* heard, and its signature checked out against
+                           its author's key: the only packets a position is
+                           taken from (XPRS.md 9.11.5). Offered again, after
+                           the MT_XPRS_HEARD offer, by whatever verifies;
+                           used for nothing else. */
 };
 
 typedef struct {
@@ -106,6 +111,10 @@ typedef struct {
      * heard. [buf] is an array of char[MT_CALL_LEN], bare, NUL-padded. */
     int      (*vnodes_load)(void *ctx, void *buf, int cap);
     void     (*vnodes_save)(void *ctx, const void *buf, int len);
+    /* This station's own position as it publishes it (XPRS.md 15.1: the
+     * barred pos: value and acc: in metres); false when it shares none.
+     * Asked now and then by the tick (optional). */
+    bool     (*self_pos)(void *ctx, char *pos, int cap, uint32_t *acc_m);
     void      *ctx;
 } mt_mesh_ops_t;
 
@@ -114,6 +123,8 @@ typedef struct {
     bool     bridge;          /* translate both ways */
     uint16_t bcast_per_hour;  /* broadcasts mirrored to LongFast, per hour */
     uint16_t nodeinfo_min;    /* how often a node of ours re-announces */
+    uint16_t pos_min;         /* how often a position of ours is re-aired
+                                 (0 = MT_POS_EVERY_MIN) */
 } mt_mesh_cfg_t;
 
 /* Two sizes. A board with PSRAM keeps the bridge there and can afford the
@@ -173,6 +184,15 @@ typedef struct {
 #define MT_OBS_EVERY_MS   (15u * 60u * 1000u)
 #define MT_OBS_FRESH_MS   (MT_BCAST_FRESH_S * 1000u)
 #define MT_OBS_MOVE_M     100u
+/* Positions out (XPRS.md 9.11.5): ours and those of the XPRS callsigns
+ * whose words this bridge carried within MT_POS_ACTIVE_MS, re-aired every
+ * MT_POS_EVERY_MIN (Meshtastic's default is fifteen minutes; a shared
+ * channel is better served hourly), sooner when the square changes but
+ * never twice inside MT_POS_GAP_MS. The tick looks every MT_POS_LOOK_MS. */
+#define MT_POS_EVERY_MIN  60u
+#define MT_POS_ACTIVE_MS  (3600u * 1000u)
+#define MT_POS_GAP_MS     (5u * 60u * 1000u)
+#define MT_POS_LOOK_MS    30000u
 /* Text bytes in one frame: 239 after the header, less the Data's own
  * fields (at most 17). */
 #define MT_TEXT_MAX       220
@@ -244,7 +264,15 @@ typedef struct {
     uint32_t sent_ms[MT_SENDER_PER_HOUR]; /* its last broadcasts here, for its share */
     bool     announce_due;       /* the tick announces it (curve work) */
     bool     keep;               /* announced on Meshtastic: saved, evicted last */
+    uint8_t  pos_bits;           /* its position's precision_bits; 0 = none */
+    uint8_t  sent_bits;          /* what the last Position aired said */
     char     call[MT_CALL_LEN];  /* bare */
+    /* Its own published position, already cut (mt_pos_from_xprs), and the
+     * last one aired for it. */
+    int32_t  lat_i, lon_i;
+    int32_t  sent_lat, sent_lon;
+    uint32_t pos_sent_ms;        /* 0 = never */
+    uint32_t crossed_ms;         /* its words last went onto Meshtastic here */
 } mt_vnode_t;
 
 typedef struct {
@@ -294,6 +322,9 @@ typedef struct {
      * clock or too soon after boot; and payloads that did not parse. */
     uint32_t obs, obs_capped, obs_mqtt, obs_stale, obs_no_clock,
              obs_settling, obs_bad;
+    /* Positions out (XPRS.md 9.11.5): aired; held back by the broadcast
+     * hour; and positions withdrawn (pos:-, or a beacon without one). */
+    uint32_t pos_out, pos_capped, pos_cleared;
 } mt_mesh_stats_t;
 
 typedef struct {
@@ -331,6 +362,7 @@ typedef struct {
     uint8_t         bcast_min[60];   /* mirrored broadcasts per minute */
     uint32_t        bcast_head_ms;
     uint8_t         bcast_head;
+    uint32_t        pos_look_ms;     /* the tick last looked at positions */
     mt_mesh_stats_t st;
     /* Scratch, owned by the instance: the bearer task's stack is 5 KB and
      * shared with every other bearer (docs/esp32.md, the stack floors). */

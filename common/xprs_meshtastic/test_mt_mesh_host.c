@@ -28,7 +28,8 @@ static int g_ndl;
 
 /* What the Meshtastic node N heard: decoded LongFast frames. */
 typedef struct { mt_hdr_t h; uint32_t port; char text[256]; uint32_t request_id,
-                 reply_id, emoji, bitfield; mt_user_t user; int err; } heard_t;
+                 reply_id, emoji, bitfield; mt_user_t user; int err;
+                 mt_position_t pos; } heard_t;
 static heard_t g_heard[64];
 static int g_nheard;
 static int g_aired[NB];
@@ -101,6 +102,17 @@ static int32_t t_tz(void *ctx, bool *known)
     return g_tz_known ? g_tz_off : 0;
 }
 
+/* Bridge 0's station shares this position (its page), bridge 1 none. */
+static const char *g_selfpos;
+static uint32_t g_selfacc;
+static bool t_self_pos(void *ctx, char *pos, int cap, uint32_t *acc_m)
+{
+    if ((int)(intptr_t)ctx != 0 || !g_selfpos) return false;
+    snprintf(pos, (size_t)cap, "%s", g_selfpos);
+    *acc_m = g_selfacc;
+    return true;
+}
+
 static bool t_nick(void *ctx, const char *call, char *out, int cap)
 {
     (void)ctx;
@@ -152,6 +164,7 @@ static void node_hears(const uint8_t *frame, int len)
         e->text[d.payload_len] = 0;
     }
     if (d.portnum == MT_PORT_ROUTING) mt_routing_decode(d.payload, d.payload_len, &e->err);
+    if (d.portnum == MT_PORT_POSITION) mt_position_decode(d.payload, d.payload_len, &e->pos);
     if (d.portnum == MT_PORT_NODEINFO) {
         mt_user_decode(d.payload, d.payload_len, &e->user);
         if (h.to == N && d.want_response) g_nodeinfo_asks++;
@@ -636,6 +649,253 @@ static void test_obs(void)
     }
 }
 
+/* ── Positions out (XPRS.md 9.11.5) ───────────────────────────────────── */
+
+#define BAR "\xE2\x96\x88"
+
+/* Positions N heard from node [from] since g_nheard was reset: distinct
+ * frames, as Meshtastic counts them (the other bridge repeats each one,
+ * same from and id, as any router would). */
+static int pos_heard(uint32_t from, int *last)
+{
+    int n = 0;
+    for (int i = 0; i < g_nheard; i++) {
+        if (g_heard[i].port != MT_PORT_POSITION || g_heard[i].h.from != from) continue;
+        bool again = false;
+        for (int k = 0; k < i; k++)
+            if (g_heard[k].port == MT_PORT_POSITION && g_heard[k].h.from == from &&
+                g_heard[k].h.id == g_heard[i].h.id) again = true;
+        if (again) continue;
+        n++;
+        if (last) *last = i;
+    }
+    return n;
+}
+
+static mt_vnode_t *vn(int b, uint32_t num)
+{
+    for (int i = 0; i < MT_VNODES; i++)
+        if (g_b[b].vnodes[i].seen_ms && g_b[b].vnodes[i].num == num)
+            return &g_b[b].vnodes[i];
+    return NULL;
+}
+
+static void offer(int b, const char *w, int origin)
+{
+    mt_mesh_on_xprs(&g_b[b], w, (int)strlen(w), origin);
+}
+
+/* A message from X1QZ3N that crosses onto LongFast at bridge [b]: its
+ * words went through here, so its position may follow. */
+static void cross(int b, int k)
+{
+    char w[120];
+    snprintf(w, sizeof w, "t:message f:X1QZ3N ts:2026-09-19_12:05:%02d "
+             "scope:regional m:where am I %d", k % 60, k);
+    budget_reset(&g_b[b]);
+    offer(b, w, MT_XPRS_HEARD);
+}
+
+static void test_pos(void)
+{
+    /* The precision table, and that the step always covers the square the
+     * digits name (never sharper than what was said publicly). */
+    {
+        CHECK(mt_pos_bits(0, 0) == 8 && mt_pos_bits(1, 0) == 12);
+        CHECK(mt_pos_bits(2, 0) == 15 && mt_pos_bits(3, 0) == 18);
+        CHECK(mt_pos_bits(4, 0) == 22 && mt_pos_bits(6, 0) == 22);
+        for (int d = 0; d <= 4; d++) {
+            double sq = 111320.0;
+            for (int i = 0; i < d; i++) sq /= 10;
+            uint32_t b = mt_pos_bits(d, 0);
+            double step = (double)(1ull << (32 - b)) * 1e-7 * 111320.0;
+            CHECK(step >= sq);
+        }
+        /* acc: coarser than the digits wins: 1.1 km on four decimals. */
+        CHECK(mt_pos_bits(4, 1100) == 15);
+        CHECK(mt_pos_bits(3, 50000) == 9);
+        CHECK(mt_pos_bits(0, 400000) >= 1 && mt_pos_bits(0, 400000) < 8);
+        CHECK(mt_pos_bits(0, 4000000000u) == 1);       /* never 0 */
+    }
+    /* Encode, decode: the same point and precision; the middle of the box. */
+    {
+        int32_t la, lo;
+        uint32_t b;
+        CHECK(mt_pos_from_xprs("38.72,-9.14", 11, 0, &la, &lo, &b));
+        CHECK(b == 15);
+        uint8_t pl[40];
+        int n = mt_position_encode(la, lo, b, pl, sizeof pl);
+        CHECK(n > 0 && n < 20);
+        mt_position_t p;
+        CHECK(mt_position_decode(pl, n, &p));
+        CHECK((p.has & MT_POS_LATLON) && p.lat_i == la && p.lon_i == lo);
+        CHECK(p.precision_bits == 15 && !(p.has & MT_POS_ALT) && p.time == 0);
+        /* Within one box of the square's middle (38.725, -9.145). */
+        int32_t box = 1 << (32 - 15);
+        CHECK(abs(la - 387250000) <= box && abs(lo - (-91450000)) <= box);
+        CHECK(((uint32_t)la & (uint32_t)(box - 1)) == (uint32_t)(box / 2));
+        CHECK(mt_position_encode(la, lo, b, pl, 8) == -1);   /* short buffer */
+        /* Hidden digits are never read: the bars say the same as nothing. */
+        int32_t la2, lo2;
+        uint32_t b2;
+        const char *barred = "38.7" BAR BAR BAR ",-9.1" BAR BAR BAR;
+        CHECK(mt_pos_from_xprs(barred, (int)strlen(barred), 0, &la2, &lo2, &b2));
+        CHECK(mt_pos_from_xprs("38.7,-9.1", 9, 0, &la, &lo, &b));
+        CHECK(la == la2 && lo == lo2 && b == b2 && b == 12);
+        const char *whole = "41" BAR BAR BAR BAR ",-8" BAR BAR BAR BAR;
+        CHECK(mt_pos_from_xprs(whole, (int)strlen(whole), 100000, &la, &lo, &b));
+        CHECK(b == 8);
+        CHECK(abs(la - 415000000) <= (1 << 24) && abs(lo - (-85000000)) <= (1 << 24));
+        CHECK(!mt_pos_from_xprs("north", 5, 0, &la, &lo, &b));
+        CHECK(!mt_pos_from_xprs("95.1,8.4", 8, 0, &la, &lo, &b));
+        CHECK(!mt_pos_from_xprs("38.72", 5, 0, &la, &lo, &b));
+    }
+
+    uint32_t me = mt_node_of_call("X3AAAA", 6);
+    uint32_t qz = mt_node_of_call("X1QZ3N", 6);
+    tick_all(MT_POS_GAP_MS + 1000);        /* whatever earlier cases queued */
+
+    /* The station's own position, from the page (ops.self_pos), from its
+     * own node, at the precision its owner chose. */
+    {
+        g_nheard = 0;
+        budget_reset(&g_b[0]);
+        g_selfpos = "49.48" BAR BAR ",8.46" BAR BAR;
+        g_selfacc = 1000;
+        tick_all(MT_POS_LOOK_MS + 6000);
+        int at = -1;
+        for (int i = 0; i < g_nheard; i++) fprintf(stderr, "DBG  port=%u from=%08x\n", g_heard[i].port, g_heard[i].h.from);
+        CHECK(pos_heard(me, &at) == 1);
+        if (at >= 0) {
+            CHECK(g_heard[at].pos.precision_bits == 15);
+            CHECK(abs(g_heard[at].pos.lat_i - 494850000) <= (1 << 17));
+            CHECK(g_heard[at].h.to == MT_BROADCAST);
+        }
+        /* Not again inside the hour while it stands still... */
+        tick_all(10 * 60000);
+        CHECK(pos_heard(me, NULL) == 1);
+        /* ...and again once the hour is up. */
+        budget_reset(&g_b[0]);
+        g_utc += 3600;                    /* (the test's clock stands still) */
+        tick_all(51 * 60000);
+        CHECK(pos_heard(me, NULL) == 2);
+        g_utc -= 3600;
+        g_selfpos = NULL;                 /* sharing off: withdrawn */
+        tick_all(MT_POS_LOOK_MS + 1000);
+        CHECK(vn(0, me) && vn(0, me)->pos_bits == 0);
+    }
+
+    /* A person's position: only from a packet that verified, published by
+     * them, undirected and not local; and only while their words cross
+     * here. */
+    {
+        uint32_t out0 = g_b[0].st.pos_out;
+        g_nheard = 0;
+        cross(0, 1);
+        const char *w1 = "t:observation f:X1QZ3N ts:2026-09-19_12:05:10 pos:49.41,8.69 acc:1100m";
+        offer(0, w1, MT_XPRS_HEARD);                      /* not checked: nothing */
+        const char *w2 = "t:observation f:X1QZ3N ts:2026-09-19_12:05:11 scope:local pos:49.41,8.69";
+        offer(0, w2, MT_XPRS_VERIFIED);                   /* local: nothing */
+        const char *w3 = "t:message f:X1QZ3N d:X1ABCD ts:2026-09-19_12:05:12 pos:49.41,8.69 m:hi";
+        offer(0, w3, MT_XPRS_VERIFIED);                   /* to one: nothing */
+        const char *w4 = "t:observation f:MT0BADCAFE ts:2026-09-19_12:05:13 pos:49.41,8.69";
+        offer(0, w4, MT_XPRS_VERIFIED);                   /* from Meshtastic: never back */
+        tick_all(MT_POS_LOOK_MS * 3);
+        CHECK(pos_heard(qz, NULL) == 0);
+        CHECK(g_b[0].st.pos_out == out0);
+
+        offer(0, w1 + 0, MT_XPRS_VERIFIED);
+        tick_all(MT_POS_LOOK_MS + 6000);
+        int at = -1;
+        CHECK(pos_heard(qz, &at) == 1);
+        if (at >= 0) {
+            CHECK(g_heard[at].pos.precision_bits == 15);   /* two decimals, 1.1 km */
+            CHECK(!(g_heard[at].bitfield & MT_BITFIELD_OK_TO_MQTT));
+        }
+        /* It moved to another square: aired again, but not twice inside
+         * five minutes. */
+        tick_all(6 * 60000);
+        const char *w5 = "t:observation f:X1QZ3N ts:2026-09-19_12:11:00 pos:49.52,8.69 acc:1100m";
+        offer(0, w5, MT_XPRS_VERIFIED);
+        budget_reset(&g_b[0]);
+        tick_all(MT_POS_LOOK_MS + 6000);
+        CHECK(pos_heard(qz, NULL) == 2);
+        const char *w6 = "t:observation f:X1QZ3N ts:2026-09-19_12:12:00 pos:49.61,8.69 acc:1100m";
+        offer(0, w6, MT_XPRS_VERIFIED);
+        tick_all(2 * 60000);
+        CHECK(pos_heard(qz, NULL) == 2);
+        budget_reset(&g_b[0]);
+        tick_all(4 * 60000);
+        CHECK(pos_heard(qz, NULL) == 3);
+
+        /* Quiet for over an hour: nothing more, whatever it says. */
+        tick_all(61 * 60000);
+        budget_reset(&g_b[0]);
+        const char *w7 = "t:observation f:X1QZ3N ts:2026-09-19_13:20:00 pos:49.71,8.69 acc:1100m";
+        offer(0, w7, MT_XPRS_VERIFIED);
+        tick_all(MT_POS_LOOK_MS * 3);
+        CHECK(pos_heard(qz, NULL) == 3);
+        /* It speaks again: its position follows. */
+        cross(0, 2);
+        tick_all(MT_POS_LOOK_MS + 6000);
+        CHECK(pos_heard(qz, NULL) == 4);
+
+        /* pos:- withdraws it, and so does a beacon without one. */
+        uint32_t cl = g_b[0].st.pos_cleared;
+        const char *w8 = "t:observation f:X1QZ3N ts:2026-09-19_13:30:00 pos:-";
+        offer(0, w8, MT_XPRS_VERIFIED);
+        CHECK(g_b[0].st.pos_cleared == cl + 1);
+        tick_all(6 * 60000);
+        cross(0, 3);
+        tick_all(MT_POS_LOOK_MS * 3);
+        CHECK(pos_heard(qz, NULL) == 4);
+        offer(0, w7, MT_XPRS_VERIFIED);
+        const char *w9 = "t:service f:X1QZ3N ts:2026-09-19_13:31:00 link:ble";
+        offer(0, w9, MT_XPRS_VERIFIED);
+        CHECK(g_b[0].st.pos_cleared == cl + 2);
+    }
+
+    /* Two bridges carry the same person in the same hour: one frame on the
+     * air, the second cancelled on hearing the first (the id is the
+     * content and the hour). */
+    {
+        tick_all(MT_POS_GAP_MS + 1000);
+        g_nheard = 0;
+        int c0 = g_aired[0], c1 = g_aired[1];
+        const char *w = "t:observation f:X1QZ3N ts:2026-09-19_13:40:00 pos:49.31,8.59 acc:1100m";
+        for (int b = 0; b < NB; b++) {
+            cross(b, 10 + b);
+            offer(b, w, MT_XPRS_VERIFIED);
+        }
+        tick_all(MT_POS_LOOK_MS * 3);
+        CHECK(pos_heard(qz, NULL) == 1);
+        CHECK(g_aired[0] + g_aired[1] > c0 + c1);
+    }
+
+    /* No clock: a person's position waits; the station's own does not. */
+    {
+        tick_all(MT_POS_GAP_MS + 1000);
+        uint32_t utc = g_utc;
+        g_utc = 0;
+        g_nheard = 0;
+        budget_reset(&g_b[0]);
+        const char *w = "t:observation f:X1QZ3N ts:2026-09-19_13:50:00 pos:49.11,8.59 acc:1100m";
+        offer(0, w, MT_XPRS_VERIFIED);
+        vn(0, qz)->crossed_ms = g_now;         /* as if its words had crossed */
+        tick_all(MT_POS_LOOK_MS * 3);
+        CHECK(pos_heard(qz, NULL) == 0);
+        g_selfpos = "49.48" BAR BAR ",8.46" BAR BAR;
+        tick_all(MT_POS_LOOK_MS * 3);
+        CHECK(pos_heard(me, NULL) == 1);
+        g_selfpos = NULL;
+        g_utc = utc;
+    }
+    printf("mt_mesh positions: %u out, %u held by the hour, %u withdrawn\n",
+           (unsigned)(g_b[0].st.pos_out + g_b[1].st.pos_out),
+           (unsigned)(g_b[0].st.pos_capped + g_b[1].st.pos_capped),
+           (unsigned)(g_b[0].st.pos_cleared + g_b[1].st.pos_cleared));
+}
+
 void test_mesh(void)
 {
     for (int i = 0; i < 32; i++) g_npriv[i] = (uint8_t)(i + 1);
@@ -649,6 +909,7 @@ void test_mesh(void)
                               .tz_offset = t_tz,
                               .vnodes_load = t_vnodes_load,
                               .vnodes_save = t_vnodes_save,
+                              .self_pos = t_self_pos,
                               .ctx = (void *)(intptr_t)i };
         mt_mesh_cfg_t cfg = { .repeat = true, .bridge = true,
                               .bcast_per_hour = 3, .nodeinfo_min = 180 };
@@ -1161,6 +1422,7 @@ void test_mesh(void)
     }
 
     test_obs();
+    test_pos();
 
     printf("mt_mesh: %u frames heard, %u relayed, %u cancelled, %u texts in, %u out\n",
            (unsigned)(g_b[0].st.rx_frames + g_b[1].st.rx_frames),

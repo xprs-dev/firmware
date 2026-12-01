@@ -156,6 +156,31 @@ typedef struct {
  * fields are skipped by wire type. Never reads past [len]. */
 bool mt_position_decode(const uint8_t *buf, int len, mt_position_t *out);
 
+/* Our own Position out (XPRS.md 9.11.5, the outgoing direction): latitude
+ * and longitude (sfixed32), location_source MANUAL and precision_bits. No
+ * time, so that two bridges build the same bytes; no want_response, which
+ * would make every node on the channel answer with its own. lat_i/lon_i
+ * are already cut to [bits] (mt_pos_from_xprs). -1 when [cap] is short. */
+int mt_position_encode(int32_t lat_i, int32_t lon_i, uint32_t bits,
+                       uint8_t *out, int cap);
+
+/* An XPRS pos: value ("38.72,-9.14", "41##,-8##" with bars for #, XPRS.md 15.1,
+ * 6.2.1) as a Meshtastic position no sharper than what it says publicly:
+ * the readable digits name a square (a prefix of the true value, never a
+ * rounding), whose middle is cut to the coarsest precision_bits step
+ * that is still at least as wide as the square -- or as [acc_m], when
+ * that is coarser -- and set to the middle of that step, as Meshtastic's
+ * own firmware does. Hidden digits are never read. false on anything
+ * else (no digits, out of range). */
+bool mt_pos_from_xprs(const char *v, int n, uint32_t acc_m,
+                      int32_t *lat_i, int32_t *lon_i, uint32_t *bits);
+
+/* The precision_bits for [decimals] readable decimals and an accuracy of
+ * [acc_m] metres (0 = not said): 0 -> 8, 1 -> 12, 2 -> 15, 3 -> 18, 4 or
+ * more -> 22, coarser when acc_m asks for it; never below 1 (0 would mean
+ * "no position" to Meshtastic). */
+uint32_t mt_pos_bits(int decimals, uint32_t acc_m);
+
 /* ground_track in whole degrees 0..359. The field is documented as 1/100
  * degree and some firmware writes 1e-5 degree; a value over 36000 can only
  * be the second. */

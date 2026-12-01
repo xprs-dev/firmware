@@ -2317,6 +2317,12 @@ static int32_t mt_tz(void *ctx, bool *known)
     return 0;
 }
 
+static bool mt_self_pos(void *ctx, char *pos, int cap, uint32_t *acc_m)
+{
+    (void)ctx;
+    return s_hooks.self_pos && s_hooks.self_pos(pos, cap, acc_m);
+}
+
 static void mt_log(void *ctx, const char *line)
 {
     (void)ctx;
@@ -2399,6 +2405,7 @@ esp_err_t xprslora_mt_start(const xprslora_mt_hooks_t *hooks,
         .deliver = mt_deliver, .heard = mt_heard, .stamp = mt_stamp, .nick_of = mt_nick, .tz_offset = mt_tz,
         .log = mt_log, .keys_load = mt_keys_load, .keys_save = mt_keys_save,
         .vnodes_load = mt_vnodes_load, .vnodes_save = mt_vnodes_save,
+        .self_pos = mt_self_pos,
         .utc_now = mt_utc,
         .ctx = NULL,
     };

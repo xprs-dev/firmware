@@ -502,6 +502,10 @@ typedef struct {
     /* The station's offset from UTC in seconds, [known] false when nobody
      * has said: a text mirrored late then says its time in UTC. */
     int32_t (*tz_offset)(bool *known);
+    /* The station's own position as it publishes it (barred pos: value,
+     * acc: in metres); false when it shares none. Aired on Meshtastic from
+     * the station's node (XPRS.md 9.11.5). Optional. */
+    bool (*self_pos)(char *pos, int cap, uint32_t *acc_m);
 } xprslora_mt_hooks_t;
 
 /**
@@ -514,7 +518,9 @@ esp_err_t xprslora_mt_start(const xprslora_mt_hooks_t *hooks,
                             const mt_mesh_cfg_t *cfg, const char *nick);
 
 /** Every XPRS packet this station hears (MT_XPRS_HEARD) or originates
- *  (MT_XPRS_OWN), on any bearer and any task. Cheap: a parse and maybe a
+ *  (MT_XPRS_OWN), on any bearer and any task; and again, as
+ *  MT_XPRS_VERIFIED, each heard one whose signature checked out (a
+ *  position is taken only from those). Cheap: a parse and maybe a
  *  queued frame. */
 void xprslora_mt_offer(const char *wire, int len, int origin);
 

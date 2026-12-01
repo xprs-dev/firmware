@@ -690,6 +690,9 @@ static int index_verifier(const char *wire, int len, const char *from)
     if (!xprs_parse(wire, len, &p)) return 0;
     if (!xprsid_verify(&p, key)) return -1;
     clock_hint(from, &p);
+    /* A position crosses to Meshtastic only from a packet that verified
+     * (XPRS.md 9.11.5): anybody can write pos: under someone else's name. */
+    xprslora_mt_offer(wire, len, MT_XPRS_VERIFIED);
     return 1;
 }
 
@@ -761,6 +764,7 @@ static void mesh_heard(const char *call, int rssi, int hops,
                        const char *relay);
 static int  mesh_stamp(char *out, int cap, bool to_minute);
 static int32_t mesh_tz(bool *known);
+static bool mesh_self_pos(char *pos, int cap, uint32_t *acc_m);
 static esp_err_t lora_apply_mode(xprslora_mode_t mode);
 static bool lora_both_from_cfg(void);
 static esp_err_t lora_rotate_apply(const char *list);
@@ -779,6 +783,7 @@ static void lora_start_bridge(void)
         .stamp = mesh_stamp,
         .nick_of = NULL,
         .tz_offset = mesh_tz,
+        .self_pos = mesh_self_pos,
     };
     const char *v;
     xprslora_mode_t mode = xprslora_mode();
@@ -812,6 +817,8 @@ static void lora_start_bridge(void)
             mt.bcast_per_hour = (uint16_t)strtoul(v, NULL, 10);
         if ((v = xcfg_get("mt_ni_min", NULL)) && v[0])
             mt.nodeinfo_min = (uint16_t)strtoul(v, NULL, 10);
+        if ((v = xcfg_get("mt_pos_min", NULL)) && v[0])
+            mt.pos_min = (uint16_t)strtoul(v, NULL, 10);
         if (mt.repeat || mt.bridge)
             xprslora_mt_start(&hooks, &mt, xcfg_get("name", ""));
     }
@@ -4665,6 +4672,12 @@ static void time_field(char *out, int cap)
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static int32_t mesh_tz(bool *known) { return xst_tz(known); }
+/* What the station publishes as its place (the page's shared position, the
+ * same barred value its beacon carries), for its Meshtastic node. */
+static bool mesh_self_pos(char *pos, int cap, uint32_t *acc_m)
+{
+    return cap > 0 && xwc_station_pos(pos, (size_t)cap, acc_m);
+}
 
 /* ── The clock: where it comes from, and who may not set it ──────────────
  * The ladder itself is xprs_station's (xst_clock_set). Here: NTP's arrival,
@@ -11007,7 +11020,9 @@ static int api_lora_json(char *buf, size_t cap)
             /* Positions and telemetry into observations, one array to
              * spare the 2 KB status buffer: out, capped, mqtt, stale,
              * no_clock, settling, bad (docs/lora.md section 8). */
-            "\"obs\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu]}",
+            "\"obs\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu],"
+            /* Our positions onto Meshtastic: out, capped, cleared. */
+            "\"pos\":[%lu,%lu,%lu]}",
             (unsigned long)mt.rx_frames, (unsigned long)mt.rx_decoded,
             (unsigned long)mt.relayed, (unsigned long)mt.text_in,
             (unsigned long)mt.text_out, (unsigned long)mt.dm_acked,
@@ -11021,7 +11036,9 @@ static int api_lora_json(char *buf, size_t cap)
             (unsigned long)mt.obs, (unsigned long)mt.obs_capped,
             (unsigned long)mt.obs_mqtt, (unsigned long)mt.obs_stale,
             (unsigned long)mt.obs_no_clock, (unsigned long)mt.obs_settling,
-            (unsigned long)mt.obs_bad);
+            (unsigned long)mt.obs_bad,
+            (unsigned long)mt.pos_out, (unsigned long)mt.pos_capped,
+            (unsigned long)mt.pos_cleared);
     /* Who is out there, by the name that network gave them: the counters
      * say how much crossed, this says with whom. Six is a status page, not
      * a node list. */

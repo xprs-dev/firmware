@@ -376,6 +376,96 @@ bool mt_position_decode(const uint8_t *buf, int len, mt_position_t *out)
     return true;
 }
 
+/* ── Position out ─────────────────────────────────────────────────────── */
+
+int mt_position_encode(int32_t lat_i, int32_t lon_i, uint32_t bits,
+                       uint8_t *out, int cap)
+{
+    pb_wr_t w = { out, out + cap, true };
+    pbw_fixed32(&w, 1, (uint32_t)lat_i);
+    pbw_fixed32(&w, 2, (uint32_t)lon_i);
+    pbw_uint(&w, 5, 1);                 /* location_source: LOC_MANUAL */
+    pbw_uint(&w, 23, bits);
+    return w.ok ? (int)(w.p - out) : -1;
+}
+
+/* Metres per 1e-7 degree of latitude, x 1e7: 111320 m a degree. */
+static uint64_t step_m(uint32_t bits)
+{
+    return ((uint64_t)1 << (32 - bits)) * 111320u / 10000000u;
+}
+
+uint32_t mt_pos_bits(int decimals, uint32_t acc_m)
+{
+    static const uint8_t by_dec[] = { 8, 12, 15, 18, 22 };
+    if (decimals < 0) decimals = 0;
+    uint32_t b = by_dec[decimals > 4 ? 4 : decimals];
+    /* A stated accuracy coarser than the digits: the step must cover it. */
+    while (acc_m && b > 1 && step_m(b) < acc_m) b--;
+    return b;
+}
+
+/* One coordinate: [-]digits[.digits], stopping at the first character
+ * that is not a digit (a bar, the comma). Degrees x 1e7 of the MIDDLE of
+ * the square the readable digits name, and how many decimals were read. */
+static bool coord(const char **pp, const char *end, int32_t lim,
+                  int64_t *mid, int *dec)
+{
+    const char *p = *pp;
+    bool neg = false;
+    if (p < end && (*p == '-' || *p == '+')) { neg = *p == '-'; p++; }
+    int64_t whole = 0;
+    int wd = 0;
+    while (p < end && *p >= '0' && *p <= '9' && wd < 4) {
+        whole = whole * 10 + (*p++ - '0');
+        wd++;
+    }
+    if (!wd || whole > lim) return false;
+    int64_t frac = 0, unit = 10000000;
+    int d = 0;
+    if (p < end && *p == '.') {
+        p++;
+        while (p < end && *p >= '0' && *p <= '9') {
+            if (d < 7) { unit /= 10; frac += (*p - '0') * unit; d++; }
+            p++;
+        }
+    }
+    /* Whatever follows -- hidden digits (bars), more than 1e-7 -- is not
+     * read: the square is what the readable digits name. */
+    while (p < end && *p != ',') p++;
+    int64_t sq = 1;                       /* the square, in 1e-7 degree */
+    for (int i = d; i < 7; i++) sq *= 10;
+    int64_t v = whole * 10000000 + frac + sq / 2;
+    if (v > (int64_t)lim * 10000000) v = (int64_t)lim * 10000000;
+    *mid = neg ? -v : v;
+    *dec = d;
+    *pp = p;
+    return true;
+}
+
+bool mt_pos_from_xprs(const char *v, int n, uint32_t acc_m,
+                      int32_t *lat_i, int32_t *lon_i, uint32_t *bits)
+{
+    if (!v || n <= 0) return false;
+    const char *p = v, *end = v + n;
+    int64_t la, lo;
+    int dla, dlo;
+    if (!coord(&p, end, 90, &la, &dla)) return false;
+    if (p >= end || *p != ',') return false;
+    p++;
+    if (!coord(&p, end, 180, &lo, &dlo)) return false;
+    int d = dla < dlo ? dla : dlo;
+    uint32_t b = mt_pos_bits(d, acc_m);
+    /* Meshtastic's own cut (Position precision): keep the top [b] bits and
+     * stand in the middle of what was cut away. */
+    uint32_t mask = b >= 32 ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - b));
+    uint32_t half = b >= 32 ? 0 : (1u << (31 - b));
+    *lat_i = (int32_t)(((uint32_t)(int32_t)la & mask) + half);
+    *lon_i = (int32_t)(((uint32_t)(int32_t)lo & mask) + half);
+    *bits = b;
+    return true;
+}
+
 uint32_t mt_track_deg(uint32_t track)
 {
     uint32_t d = track > 36000u ? (track + 50000u) / 100000u
