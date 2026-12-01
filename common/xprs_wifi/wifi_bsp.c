@@ -5,6 +5,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "nvs_flash.h"
+#include "xprs_nvs_guard.h"
 #include "nvs.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -176,15 +177,8 @@ esp_err_t xprs_wifi_init(void)
     }
 
     // Initialize NVS (may already be initialized by model_init)
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES) {
-        // Only erase if truly no free pages, not on version mismatch
-        ESP_LOGW(TAG, "NVS no free pages, erasing...");
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    // Ignore already initialized error - this is expected
-    if (ret != ESP_OK && ret != ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    esp_err_t ret = xprs_nvs_init();   /* never erases the identity: xprs_nvs_guard.h */
+    if (ret != ESP_OK) {
         ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(ret));
         return ret;
     }

@@ -8,5 +8,5 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "."
-    REQUIRES log nvs_flash xprs_st7735
+    REQUIRES log nvs_flash xprs_common xprs_st7735
 )

@@ -15,6 +15,7 @@
 #include <string.h>
 
 void xpwr_test_reset(void);
+extern int g_xpwr_saves;
 
 static uint32_t g_ms;
 static int      g_fails;
@@ -256,6 +257,23 @@ static void test_no_battery(void)
     CHECK(!xpwr_warning(buf, sizeof buf), "no cell, no warning");
 }
 
+/* ── 9. A board on USB that flaps between charging and not writes the flash
+ *      at most every ten minutes, plus once per finished run ─────────────── */
+static void test_flapping_writes(void)
+{
+    printf("flapping charger\n");
+    reset_all();
+    xpwr_init();
+    unplug_full();
+    uint16_t c0 = xpwr_cycles();
+    g_xpwr_saves = 0;
+    /* One hour: two samples on the charger, four off it, over and over. */
+    for (int i = 0; i < 360; i++) feed((i % 6) < 2 ? 4450 : 4100 - (i % 6) * 15);
+    int runs = (int)(xpwr_cycles() - c0);
+    CHECK(g_xpwr_saves <= 7 + runs,
+          "an hour of flapping wrote %d times (%d runs closed)", g_xpwr_saves, runs);
+}
+
 int main(void)
 {
     test_fresh();
@@ -266,6 +284,7 @@ int main(void)
     test_persistence();
     test_warning();
     test_no_battery();
+    test_flapping_writes();
 
     if (g_fails) { printf("\n%d FAILED\n", g_fails); return 1; }
     printf("\nall battery gauge tests passed\n");

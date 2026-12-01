@@ -3,6 +3,7 @@
 #include "model_config.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
+#include "xprs_nvs_guard.h"
 #include "led_bsp.h"
 
 static const char *TAG = "model_init";
@@ -12,14 +13,9 @@ esp_err_t model_init(void) {
     ESP_LOGI(TAG, "ESP32-C3 RISC-V @ 160MHz, 400KB SRAM, 4MB Flash");
 
     // Initialize NVS (required for WiFi)
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS partition was truncated, erasing...");
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
+    esp_err_t ret = xprs_nvs_init();   /* never erases the identity: xprs_nvs_guard.h */
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize NVS: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(ret));
         return ret;
     }
     ESP_LOGI(TAG, "NVS initialized");

@@ -130,6 +130,7 @@ static uint32_t heap_floor(void);   /* the board's, or the default above */
 #include "xcadence.h"
 #include "rns_tcp.h"
 #include "esp_vfs_fat.h"
+#include "xprs_nvs_guard.h"
 #include "wear_levelling.h"
 #include "driver/sdmmc_host.h"
 #include "driver/sdspi_host.h"
@@ -9290,6 +9291,9 @@ static void idx_task(void *arg)
         s_idx_own_flash = true;
     }
     if (err == ESP_OK && !s_idx_none) {
+        /* A boot that had to rebuild NVS keeps the damaged partition here,
+         * so what the mirror does not carry can still be rescued offline. */
+        xprs_nvs_rescue_write("/idx/nvs-lost.bin");
         /* Before the store opens: the walk below must not race its writer,
          * and the FAT VFS deadlocks a directory walk against one
          * (docs/esp32.md). */
@@ -10361,6 +10365,9 @@ named_done:
         if (now_s - last_life_save_s >= 600) {
             last_life_save_s = now_s;
             life_save();
+            /* The settings mirror follows NVS: rewritten only when a
+             * mirrored value changed, at most hourly (xprs_nvs_guard.h). */
+            xprs_nvs_mirror_sync();
         }
 
         /* The heartbeat esp32.md prescribes: a writer that stops is visible
@@ -11131,6 +11138,10 @@ static int api_status_json(char *buf, size_t cap)
         n += snprintf(buf + n, cap - (size_t)n, ",\"fwfetch\":\"%s\",\"storage\":\"%s\"",
                       st, s_card_mounted ? "card" : "flash");
     }
+    if (n > 0 && (size_t)n + 1 < cap) {
+        buf[n++] = ',';
+        n += xprs_nvs_status_json(buf + n, cap - (size_t)n);
+    }
     return n;
 }
 
@@ -11841,12 +11852,13 @@ void xapp_run(const xapp_board_t *board)
     s_api_cfg.capture_screen = app_capture_screen;
     s_api_cfg.board = board->board_id;
 
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
+    /* NVS through the guard (xprs_nvs_guard.h): an NVS that will not open is
+     * rebuilt from the settings mirror instead of aborting this boot and the
+     * next -- the T-Deck X3SEP2 boot-looped two days on NOT_ENOUGH_SPACE
+     * (2026-12-01) -- or being erased with the station's identity in it. */
+    esp_err_t err = xprs_nvs_init();
+    if (err != ESP_OK)
+        ESP_LOGE(TAG, "running without NVS: %s", esp_err_to_name(err));
 
     /* The system event loop runs on a task, and a task stack is contiguous
      * INTERNAL RAM -- which is exactly what the xwifi boards run out of: the

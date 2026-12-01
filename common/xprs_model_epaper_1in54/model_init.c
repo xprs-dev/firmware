@@ -11,6 +11,7 @@
 #include "sdcard.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
+#include "xprs_nvs_guard.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -70,15 +71,8 @@ esp_err_t model_init(void) {
     ESP_LOGI(TAG, "Initializing %s (%s)", MODEL_NAME, MODEL_VARIANT);
 
     // Initialize NVS early (needed for display rotation persistence)
-    ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES) {
-        // NVS partition was truncated and needs to be erased
-        ESP_LOGW(TAG, "NVS no free pages, erasing...");
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    // Note: We don't erase on ESP_ERR_NVS_NEW_VERSION_FOUND to preserve user settings
-    if (ret != ESP_OK && ret != ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    ret = xprs_nvs_init();   /* never erases the identity: xprs_nvs_guard.h */
+    if (ret != ESP_OK) {
         ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(ret));
         return ret;
     }

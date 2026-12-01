@@ -20,6 +20,7 @@
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "nvs_flash.h"
+#include "xprs_nvs_guard.h"
 #include "nvs.h"
 #include "lwip/ip4_addr.h"
 
@@ -152,18 +153,9 @@ esp_err_t xprs_mesh_init(void)
     esp_err_t ret;
 
     // Initialize NVS (may already be done)
-    ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "[INIT] NVS needs erase, erasing...");
-        ret = nvs_flash_erase();
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "[INIT] Failed to erase NVS: %s", esp_err_to_name(ret));
-            return ret;
-        }
-        ret = nvs_flash_init();
-    }
+    ret = xprs_nvs_init();   /* never erases the identity: xprs_nvs_guard.h */
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "[INIT] Failed to init NVS: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(ret));
         return ret;
     }
 

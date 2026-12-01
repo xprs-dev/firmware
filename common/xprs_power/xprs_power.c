@@ -26,8 +26,10 @@ static bool store_load(void *p, size_t n)
     memcpy(p, s_fake, n);
     return true;
 }
+int g_xpwr_saves;   /* the host test counts the flash writes */
 static void store_save(const void *p, size_t n)
 {
+    g_xpwr_saves++;
     if (n > sizeof s_fake) return;
     memcpy(s_fake, p, n);
     s_fake_n = n;
@@ -172,16 +174,33 @@ static void seed(void)
     s_l.pct_at_start = 100;
 }
 
-static void persist(void)
+/* At most every ten minutes, unless a run just closed (cycles moved: the one
+ * result that took hours to learn). On USB power the trend flips between
+ * charging and discharging with every LoRa burst, each flip opened or closed
+ * a run and marked the state dirty, and the T-Deck X3SEP2 rewrote this blob
+ * often enough to help fill its NVS (2026-12-01). */
+#define XPWR_SAVE_MIN_MS (10u * 60u * 1000u)
+static bool     s_saved_once;
+static uint32_t s_saved_ms;
+static uint16_t s_saved_cycles;
+
+static void persist(uint32_t now_ms)
 {
     if (!s_dirty) return;
+    if (s_saved_once && s_l.cycles == s_saved_cycles &&
+        now_ms - s_saved_ms < XPWR_SAVE_MIN_MS)
+        return;                               /* stays dirty: saved later */
     s_dirty = false;
+    s_saved_once = true;
+    s_saved_ms = now_ms;
+    s_saved_cycles = s_l.cycles;
     store_save(&s_l, sizeof s_l);
 }
 
 void xpwr_init(void)
 {
     seed();
+    s_saved_once = false;
     xpwr_learn_t got;
     if (store_load(&got, sizeof got) &&
         got.magic == XPWR_MAGIC && got.version == XPWR_VERSION) {
@@ -473,7 +492,7 @@ void xpwr_feed(int mv, uint32_t now_ms)
         s_last_pct = p;
     }
     if (s_state == XPWR_DISCHARGING) s_dis_mv = s_smooth_mv;
-    persist();
+    persist(now_ms);
 }
 
 bool xpwr_warning(char *buf, size_t cap)

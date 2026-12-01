@@ -1621,8 +1621,14 @@ void mt_mesh_tick(mt_mesh_t *m, uint32_t now)
         m->ops.vnodes_save(m->ops.ctx, calls, n * MT_CALL_LEN);
     }
 
+    /* The keys are 1.2 KB of NVS, and a busy mesh teaches a new one nearly
+     * every minute: saved once a minute, they rewrote the whole 24 KB NVS
+     * about every quarter hour, and the T-Deck X3SEP2 ended in a boot loop
+     * on an NVS with no page left to collect into (2026-12-01). Half an hour
+     * of keys lost to a power pull is a NodeInfo away from coming back. */
+#define MT_KEYS_SAVE_MS (30u * 60u * 1000u)
     if (m->keys_dirty && m->ops.keys_save &&
-        (!m->keys_saved_ms || since(now, m->keys_saved_ms) > 60000)) {
+        (!m->keys_saved_ms || since(now, m->keys_saved_ms) > (int32_t)MT_KEYS_SAVE_MS)) {
         m->keys_dirty = false;
         m->keys_saved_ms = now ? now : 1;
         m->ops.keys_save(m->ops.ctx, m->keys, (int)sizeof m->keys);

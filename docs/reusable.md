@@ -519,3 +519,18 @@ reuse potential.
 - **`lr_worth(wire, len, xprs_channel)`** — `common/xprs_bearer_lora/lr_worth.c`.
   What deserves LoRa airtime on a shared mesh channel. Apply it on every path
   that puts somebody else's packet on LoRa (digipeat and bridge), not only one.
+
+## Opening NVS (common/xprs_common/xprs_nvs_guard.c, 2026-12-01)
+
+- `xprs_nvs_init()` is the only way to open NVS, in `xapp_run` and in every
+  `model_init`/`wifi_bsp`/`mesh_bsp`. Never `nvs_flash_init()` +
+  `nvs_flash_erase()` by hand: that erase took the station identity with it,
+  and a failure it did not list (NOT_ENOUGH_SPACE) aborted the T-Deck X3SEP2 at
+  every boot. The guard never aborts; on any failure it erases, re-opens and
+  puts back the settings mirror.
+- The mirror (`xprs_nvs_mirror.c`, host-tested) is every NVS value except the
+  caches and counters `xnm_wanted()` names. A new NVS key that churns (written
+  more than hourly) must be added there, or the mirror is rewritten as often.
+- A cache in NVS is saved on a long cadence (`MT_KEYS_SAVE_MS`, 30 min;
+  `XPWR_SAVE_MIN_MS`, 10 min): a 24 KB NVS rewritten every minute runs out of
+  pages to collect into.

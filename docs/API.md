@@ -628,6 +628,8 @@ somebody moves it there, and neither foreign firmware lets its sync word be
 changed, so read docs/lora.md section 11 first: what it costs is again the
 point of it.
 
+`/api/status` also carries `"nvs":{"recovered":N,"restored":K,"mirror":M}`: how many times over its life this board found its NVS unopenable and rebuilt it (`common/xprs_common/xprs_nvs_guard.c`), how many settings it put back from the mirror on this boot (-1: no rebuild this boot), and how many settings the mirror in the `phy_init` partition holds (-1: none yet; written ten minutes after boot, then only when a mirrored value changes, at most hourly). A rebuilt board also leaves the damaged partition in `/idx/nvs-lost.bin` for an offline rescue.
+
 `/api/status` carries the mode, the ledger, and the last survey:
 `"lora":{"mode":"meshtastic","region":"eu","freq_hz":869525000,"duty_ms":360000,`
 `"spent_ms":...,"free_ms":...,"reserve_ms":21000,"held":...,"deferred":...,`

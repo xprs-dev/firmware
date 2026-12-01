@@ -8,6 +8,6 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "."
-    REQUIRES driver log nvs_flash esp_adc xprs_i2c xprs_ssd1306
+    REQUIRES driver log nvs_flash xprs_common esp_adc xprs_i2c xprs_ssd1306
     PRIV_REQUIRES freertos
 )
