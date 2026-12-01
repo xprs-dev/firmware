@@ -431,15 +431,15 @@ static int battery_mv(void)
  * that does not mount may be somebody's photographs. It is reported and the
  * board falls back to its flash.
  *
- * The flash otherwise: the 832 KB "storage" partition holds the log, the
- * statistics, the conversation and a 384 KB archive (XAPP_ARCHIVE_832K). */
+ * The flash otherwise: the 704 KB "storage" partition holds the log, the
+ * statistics, the conversation and a 256 KB archive (XAPP_ARCHIVE_704K). */
 static esp_err_t storage_mount(uint64_t *archive_bytes)
 {
     if (xapp_mount_card_sdmmc(SD_PIN_CLK, SD_PIN_CMD, SD_PIN_D0) == ESP_OK) {
         *archive_bytes = XAPP_ARCHIVE_CARD;
         return ESP_OK;
     }
-    *archive_bytes = XAPP_ARCHIVE_832K;
+    *archive_bytes = XAPP_ARCHIVE_704K;
     return xapp_mount_flash();
 }
 

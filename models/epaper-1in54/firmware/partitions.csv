@@ -6,12 +6,14 @@ nvs,      data, nvs,     0x9000,   0x6000
 otadata,  data, ota,     0xf000,   0x2000
 phy_init, data, phy,     0x11000,  0x1000
 # Two app slots, because a station updates over the air or not at all
-# (XPRS.md 25.8). 1.5 MB each; see the build log for how full they are.
-ota_0,    app,  ota_0,   0x20000,  0x180000
-ota_1,    app,  ota_1,   0x1A0000, 0x180000
-# What is left is the archive: a wear-levelled FAT of 832 KB. Small next to
+# (XPRS.md 25.8). 1.625 MB each since 2026-12-01: at 1.5 MB the program had
+# outgrown its slot by 78 KB. A layout change cannot travel over the air, so
+# a board on the older 1.5 MB layout takes this one over USB once.
+ota_0,    app,  ota_0,   0x20000,  0x1A0000
+ota_1,    app,  ota_1,   0x1C0000, 0x1A0000
+# What is left is the archive: a wear-levelled FAT of 704 KB. Small next to
 # the 11 MB on the 16 MB boards, and xprsindex_budget() sizes the index to
 # the volume. The microSD slot is the way to a deep archive on this board.
-storage,  data, fat,     0x320000, 0xD0000
+storage,  data, fat,     0x360000, 0x90000
 # Where a panic writes its last words, read into the log at the next boot.
 coredump, data, coredump, 0x3F0000, 0x10000

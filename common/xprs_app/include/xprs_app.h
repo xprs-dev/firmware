@@ -242,6 +242,11 @@ typedef struct {
  */
 #define XAPP_ARCHIVE_832K  (384u * 1024u)
 
+/** The same on the e-paper's 704 KB "storage" partition, 128 KB smaller since
+ *  its program slots grew to 1.625 MB (2026-12-01): about 1,400 messages of
+ *  120 bytes, never fewer than ~700 of 250. */
+#define XAPP_ARCHIVE_704K  (256u * 1024u)
+
 /** The archive on a microSD card: room the flash never had. xprsindex_budget
  *  still keeps it under four fifths of the card. */
 #define XAPP_ARCHIVE_CARD  (64ull * 1024u * 1024u)

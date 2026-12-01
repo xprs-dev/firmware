@@ -410,8 +410,8 @@ so 306 bytes at the very most and typically 150 to 200. A segment
 slot, then the records, appended. The slot count follows the budget
 (`xprsindex_seg_records`): the most, up to 4096, for which a segment of
 full-size packets is at most an eighth of the budget, and never under 256.
-That is 256 on the 832 KB boards (C3 mini, generic, the e-paper without a
-card), 1024 on the Heltec V3, 2048 on the 16 MB boards and 4096 for an
+That is 256 on the 832 KB boards (C3 mini, generic) and the e-paper's 704 KB
+without a card, 1024 on the Heltec V3, 2048 on the 16 MB boards and 4096 for an
 always-on archiver on a card. A store already on a volume keeps the slot
 count it was made with, and one holding old-format segments stays at 4096.
 
@@ -429,8 +429,9 @@ Eviction retires a whole segment at a time, so occupancy swings by up to one
 segment. The per-type tail files are trimmed at each eviction to what the
 store still holds; before that they grew four bytes per record forever.
 
-The 832 KB boards (C3 mini, generic, the e-paper without its card) keep a
-**384 KB** archive (`XAPP_ARCHIVE_832K`)
+The 832 KB boards (C3 mini, generic) keep a **384 KB** archive
+(`XAPP_ARCHIVE_832K`), the e-paper without its card 256 KB on 704 KB
+(`XAPP_ARCHIVE_704K`),
 in 256-record segments, beside the log (128 KB) and gossip (256 KB cap):
 about 2,100 messages of 120 bytes, never fewer than ~1,050 at the maximum
 size (host simulation; see `models/esp32c3-mini/README.md` for the board).
@@ -447,7 +448,7 @@ formatted, and the damaged-volume repair below runs on the flash only.
 |---|---|---|---|
 | T-Dongle-S3 | SDMMC 1-bit | 11.375 MiB | the card was dropped at 0.4.0 because an empty slot kept nothing; with the flash behind it, it is back. Heap with the card is **unmeasured** on this board, which has no PSRAM and the least room in the fleet: the old SDMMC mount cost ~32 KB here |
 | T-Deck | SPI, on SPI2 with the panel and the SX1262 | 11.375 MiB | the card driver takes the bus per command, as the radio does. Tested 2026-10-12 with an empty slot only: 0.1 s probe, flash fallback, panel and LoRa up. Radio reception with a busy card is **unmeasured** |
-| e-paper 1.54 | SDMMC 1-bit | 832 KB | the first board to do this |
+| e-paper 1.54 | SDMMC 1-bit | 704 KB | the first board to do this |
 | M5Stack Core | SPI, shared with the LCD | 11.625 MiB | not wired: its card pins are not in this repo |
 | Heltec V3 | none | **3.81 MiB** | the budget is held under four fifths of the volume |
 | C3 mini, generic | none | 832 KB | `XAPP_ARCHIVE_832K` |

@@ -159,8 +159,11 @@ duty-cycled channel, so a longer period is kinder to a busy network.
 
 ## Storage
 
-The V1 board has 4 MB of flash. Two 1.5 MB app slots for over-the-air
-updates leave 832 KB for files, which holds only a small archive. So
+The V1 board has 4 MB of flash. Two 1.625 MB app slots for over-the-air
+updates leave 704 KB for files, which holds only a small archive (256 KB).
+The slots were 1.5 MB until 2026-12-01, when the program outgrew them by
+78 KB; a board on that older layout takes the new one over USB once, since a
+partition table never changes over the air. So
 `storage_mount` in `main.c` mounts:
 
 - **the microSD card at `/idx`**, when one is in the slot. The archive gets the
