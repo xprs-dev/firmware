@@ -204,6 +204,12 @@ static cfg_entry_t s_cfg[] = {
      * newcomers. `owner` (empty is the same) or `open`. */
     { "alerts",    NULL, 0, false },
     { "polts",     NULL, 0, false },
+    /* What keeps it going, as its owner stated it (XPRS.md 13.0.4): the
+     * source:/backup:/uplink:/plan: of its observation. */
+    { "hw_source", NULL, 0, false },
+    { "hw_backup", NULL, 0, false },
+    { "hw_uplink", NULL, 0, false },
+    { "hw_plan",   NULL, 0, false },
     /* The callsign each owner claimed with. The npub beside it is what a
      * signature is checked against; this is what 25.9's `owner:` reports,
      * because a key does not say whether its holder is a person (X1) or a

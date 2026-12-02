@@ -28,6 +28,9 @@
  *                     items: counting takes a while); zd:limit=<MB> sets
  *                     the archive's budget, zd:clear=others empties it of
  *                     other people's records
+ *   cmd:zbearers      which bearers it has and which are on; zd:ble=off,
+ *                     espnow=on... switches them (the one the ask came
+ *                     on only with force=1)
  *   cmd:zrestart      202, then a restart, acted on once even across it
  *
  * Every ask goes through xauth_check (25.4): direct, signed, on the allow
@@ -87,6 +90,14 @@ typedef struct {
     /** Whether zstore takes `zd:limit=` / `zd:clear=others` here (what
      *  zcaps says as store=limit / store=clear). */
     bool zstore_limit, zstore_clear;
+    /**
+     * cmd:zbearers. [zd] is the command's zd: ("" for a plain ask), [bearer]
+     * the one the ask arrived on. Switches what zd: names, then fills [z]
+     * with every bearer the station has (`ble=on`, `lora=meshtastic`...)
+     * and returns 200; or 400/409/501 with the reason in [m], nothing
+     * changed. NULL: the command is not answered (zcaps leaves it out).
+     */
+    int  (*zbearers)(const char *zd, const char *bearer, xz_t *z, char *m, int mcap);
     /** Restart the station (cmd:zrestart), after the 202 has gone. NULL:
      *  answered 501. */
     void (*restart)(void);

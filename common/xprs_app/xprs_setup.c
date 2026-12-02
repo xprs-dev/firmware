@@ -9,8 +9,22 @@
 
 static const char *const k_keys[] = {
     "ssid", "pass", "nsec", "wifi", "nick", "zone", "ap", "key", "lora",
-    "freq", "region", "call",
+    "freq", "region", "call", "source", "backup", "uplink", "plan",
 };
+
+/* XPRS.md 13.0.4 / 14.3: what keeps a station going, in the spec's words. */
+static const char *const k_source[] = {
+    "grid", "battery", "solar", "wind", "hydro", "marine", "geothermal", "biomass",
+    "diesel", "gasoline", "natgas", "lpg", "hydrogen", "nuclear", "fuel", "generator",
+    "mixed", "other", NULL };
+static const char *const k_uplink[] = {
+    "lan", "wifi", "cellular", "satellite", "other", "none", NULL };
+
+static bool in_list(const char *v, const char *const *l)
+{
+    for (; *l; l++) if (strcmp(v, *l) == 0) return true;
+    return false;
+}
 
 bool xsetup_is_key(const char *key)
 {
@@ -255,6 +269,16 @@ const char *xsetup_check(const char *key, const char *val)
         return NULL;
     }
     if (strcmp(key, "call") == 0) return xsetup_call_refusal(val);
+    /* "-" takes back what was stated: absent means not stated (13.0.4). */
+    if (strcmp(key, "source") == 0)
+        return strcmp(val, "-") && !in_list(val, k_source) ? "source: a word of 14.3, like grid or solar" : NULL;
+    if (strcmp(key, "backup") == 0)
+        return strcmp(val, "-") && strcmp(val, "ups") && strcmp(val, "none") && !in_list(val, k_source)
+               ? "backup: battery, ups, none or a word of 14.3" : NULL;
+    if (strcmp(key, "uplink") == 0)
+        return strcmp(val, "-") && !in_list(val, k_uplink) ? "uplink: lan, wifi, cellular, satellite, other or none" : NULL;
+    if (strcmp(key, "plan") == 0)
+        return strcmp(val, "-") && strcmp(val, "limited") && strcmp(val, "unlimited") ? "plan: limited or unlimited" : NULL;
     if (strcmp(key, "zone") == 0) {
         int off;
         if (strcmp(val, "auto") == 0) return NULL;

@@ -236,6 +236,14 @@ int main(void)
               "shared: the administrator sees the point");
         CHECK(xwc_station_pos(pv, sizeof pv, &acc) && !strcmp(pv, "49" BAR BAR BAR BAR BAR ",8" BAR BAR BAR BAR BAR) &&
               acc == 100000, "the beacon carries the square, as a phone airs it");
+        /* An owner's cmd:set pos: acc: from the Devices page (xwc_pos_set). */
+        CHECK(xwc_pos_set("49.7230,8.6131", 10000) && xwc_station_pos(pv, sizeof pv, &acc) &&
+              acc == 10000 && !strncmp(pv, "49.7", 4), "an owner's phone sets the point and a 10 km range");
+        CHECK(xwc_pos_set("49.7230,8.6131", 25000) && xwc_station_pos(pv, sizeof pv, &acc) &&
+              acc == 100000, "a range between two is shared at the wider one");
+        CHECK(!xwc_pos_set("Lisbon", 1000), "not a position, not kept");
+        CHECK(xwc_pos_set("-", 0) && !xwc_station_pos(pv, sizeof pv, &acc), "pos:- stops sharing it");
+        CHECK(xwc_pos_set("49.6317,8.6683", 100000), "and back as it was");
         xwc_services_json(s_buf, sizeof s_buf, "chat,traffic", false);
         CHECK(jfind("\"place\":{\"pos\":\"49" BAR BAR BAR BAR BAR ",8" BAR BAR BAR BAR BAR "\",\"acc\":100000}") &&
               !jfind("49.63"), "visitors get the square, never the point");

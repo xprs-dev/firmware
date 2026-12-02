@@ -120,6 +120,11 @@ bool        xwc_station_pos(char *pos, size_t pcap, uint32_t *acc_m);
  *  ask: kept as the station's point. Sharing stays as the administrator
  *  chose. False when it is not a position. */
 bool        xwc_pos_found(const char *latlon);
+/** An owner's cmd:set pos:/acc: (the station's place from the owner's
+ *  phone, XPRS.md 15.1/15.2): "lat,lon" kept as the point and shared to
+ *  @p range_m (one of xprs_pos_ranges_m, the nearest wider one otherwise),
+ *  or "-" to stop sharing it. False when it is neither. */
+bool        xwc_pos_set(const char *latlon, uint32_t range_m);
 const char *xwc_admin_call(void);      /* or NULL */
 
 /* ---- hosted rooms (/api/rooms) ------------------------------------------- */

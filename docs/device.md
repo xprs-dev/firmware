@@ -255,6 +255,7 @@ by the dongle with a handful of callbacks.
 | `cmd:zcaps` | `zd:` items: the commands answered, `store=limit`, `store=clear`, `api=1` |
 | `cmd:znet` | `zd:` items: `ip=<kind>/<iface>/<address>/<prefix>` per address (esp_netif: `wifi`, `hotspot`, `cable`), `wifi=<ssid>`, `ap=<ssid>`, `port=web/80` (or `none=1`) |
 | `cmd:zstore` | `zd:` items: `vol=flash/<total>/<free>` (`sd` when the archive is on a card), `limit=`, `mine=`, `others=`, `mail=` (rows/bytes), `fit=`, in one frame from the store's running count (`xprsindex_kinds`; only in the first minutes after a boot whose count was not saved does it answer `202` first). `zd:limit=<MB>` sets the archive's budget (`index_kb`, decimals allowed: a C3 has 0.6 MB to give); below what the held mail and the owners' records need it is refused, `400 m:at least <n> MB`. `zd:clear=others` answers `202` at once, empties the archive of other people's records a slice at a time, then answers the items; other asks meanwhile get `429` |
+| `cmd:zbearers` | `zd:` items, one per bearer: `ble= espnow= wifi= ap=` (`on`/`off`, `on/restart` until the next start for Bluetooth), `lora=<mode>`, `rns=up|down`; `zd:ble=off,espnow=on...` switches them, `409` for the bearer the ask came on unless `force=1` (station-api.md 5a) |
 | `cmd:zrestart` | `202`, then a restart four seconds later; the same command heard again, even after the reboot, is answered and not acted on |
 
 The last four are the owner's station API, whose contract is

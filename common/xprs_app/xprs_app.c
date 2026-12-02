@@ -1757,6 +1757,9 @@ static char s_scan_why[32];
 
 /* The hotspot, switched by an owner, after the answer has gone out on it. */
 static volatile int s_ap_want = -1;   /* -1 nothing to do, 0 off, 1 on */
+/* Whether Bluetooth was brought up at this start: the radio a ble_on
+ * change reaches only at the next one (cmd:zbearers says /restart). */
+static bool s_ble_started;
 
 /* A restart an owner's command asked for (11.10), taken once its answer has
  * had the four seconds it needs to leave: a new key, or a new LoRa mode. */
@@ -2306,7 +2309,7 @@ static bool pol_owned(void)
  * both carry them. Static buffer: one caller at a time, on idx_task. */
 static const char *pol_keys(void)
 {
-    static char out[208];               /* the five, bounded below, fit */
+    static char out[288];               /* the five and the place, bounded below */
     char owners[80] = "";
     int o = 0;
     static const char *const k[XAUTH_OWNERS_MAX] = {
@@ -2331,12 +2334,24 @@ static const char *pol_keys(void)
     const char *first = xcfg_get("first", "");
     const char *serve = xcfg_get("serve", "");
     const char *alerts = xcfg_get("alerts", "");
-    snprintf(out, sizeof out,
+    int n = snprintf(out, sizeof out,
              "owner:%.79s use:%.15s first:%.31s serve:%.31s alerts:%s",
              o ? owners : "none", xcfg_get("use", "all"),
              first[0] ? first : "none",
              serve[0] ? serve : "archive",
              strcmp(alerts, "open") == 0 ? "open" : "owner");
+    /* Where it says it is (15.1/15.2), as everybody hears it: the barred
+     * square and its range, or pos:- when it shares none. The owner's
+     * Devices page shows it and sets it (cmd:set pos: acc:). */
+    char pv[64], add[96] = " pos:-";
+    uint32_t acc = 0;
+    if (xwc_station_pos(pv, sizeof pv, &acc))
+        snprintf(add, sizeof add, " pos:%s acc:%um", pv, (unsigned)acc);
+    /* Only while the whole stays a packet: the s:policy answer and the
+     * cmd:set result carry this text with a header and a signature (250
+     * bytes in all), and four owners leave no room for the place. */
+    if (n > 0 && n + strlen(add) <= 150)
+        snprintf(out + n, sizeof out - (size_t)n, "%s", add);
     return out;
 }
 
@@ -2387,7 +2402,7 @@ static int64_t s_tz_next_s;             /* defined with the time zone, below */
 
 /* The keys of 11.9 and 11.10 a cmd:set may carry in the clear. */
 static const char *const k_pol_keys[] = { "owner", "use", "first", "serve",
-                                          "alerts" };
+                                          "alerts", "pos", "acc" };
 /* The setup keys a cmd:set may carry IN THE CLEAR (11.4): everything but
  * a password and a private key. A key missing from this list is a command
  * the station reads, verifies, and then silently ignores -- which is how
@@ -2395,7 +2410,7 @@ static const char *const k_pol_keys[] = { "owner", "use", "first", "serve",
  * all. Add a key here when it is added to xprs_setup's vocabulary. */
 static const char *const k_setup_clear[] = {
     "ssid", "pass", "nsec", "wifi", "nick", "zone", "ap", "key", "lora",
-    "freq", "region", "call"
+    "freq", "region", "call", "source", "backup", "uplink", "plan"
 };
 
 static bool has_any(const xprs_t *p, const char *const *keys, int n)
@@ -2476,7 +2491,10 @@ static void cmdset_result(const char *to, const char *bearer, const char *id,
         if (msg && msg[0] && n < (int)sizeof w)
             n += snprintf(w + n, sizeof w - (size_t)n, " m:%s", msg);
         if (n < (int)sizeof w - SIG_ROOM) break;
-        char *cut = strstr(f, " zone:");
+        /* The place first (its owner reads it again in s:policy), then
+         * what a person least needs right now. */
+        char *cut = strstr(f, " pos:");
+        if (!cut) cut = strstr(f, " zone:");
         if (!cut) cut = strstr(f, " nick:");
         if (!cut) {
             ESP_LOGW(TAG, "result %d to %s does not fit (%d bytes): not aired",
@@ -2592,6 +2610,7 @@ static int setup_apply(const xsetup_kv_t *kv, int n, bool sealed, bool trusted,
     const char *ssid = NULL, *pass = NULL, *nsec = NULL, *wifi = NULL;
     const char *nick = NULL, *zone = NULL, *ap = NULL, *key = NULL;
     const char *lora = NULL, *freq = NULL, *region = NULL, *call = NULL;
+    const char *hw[4] = { NULL, NULL, NULL, NULL };   /* source backup uplink plan */
     for (int i = 0; i < n; i++) {
         const char *k = kv[i].key, *v = kv[i].val;
         if (!xsetup_is_key(k)) {
@@ -2618,6 +2637,10 @@ static int setup_apply(const xsetup_kv_t *kv, int n, bool sealed, bool trusted,
         else if (!strcmp(k, "freq")) freq = v;
         else if (!strcmp(k, "region")) region = v;
         else if (!strcmp(k, "call")) call = v;
+        else if (!strcmp(k, "source")) hw[0] = v;
+        else if (!strcmp(k, "backup")) hw[1] = v;
+        else if (!strcmp(k, "uplink")) hw[2] = v;
+        else if (!strcmp(k, "plan"))   hw[3] = v;
     }
     if (nsec && key) { snprintf(why, why_cap, "key:new or nsec:, not both"); return 400; }
     /* A restart cuts short whatever else the command started (a join, a
@@ -2652,6 +2675,10 @@ static int setup_apply(const xsetup_kv_t *kv, int n, bool sealed, bool trusted,
         s_tz_next_s = 0;                  /* tz_tick applies it within a minute */
     }
     if (ap) s_ap_want = !strcmp(ap, "on");
+    /* What keeps it going (13.0.4), as the owner states it; "-" unstates. */
+    static const char *const hwk[4] = { "hw_source", "hw_backup", "hw_uplink", "hw_plan" };
+    for (int i = 0; i < 4; i++)
+        if (hw[i]) xcfg_set(hwk[i], strcmp(hw[i], "-") ? hw[i] : "");
     /* The mode is taken NOW: the radio retunes, the ledger follows it and
      * the station stays up (14.8). It is true by the time this answer
      * leaves, so the answer is a 200 and says which mode it is. */
@@ -2933,7 +2960,8 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
             }
         }
     }
-    bool policy = has_any(&p, k_pol_keys, 5);
+    bool policy = has_any(&p, k_pol_keys,
+                          (int)(sizeof k_pol_keys / sizeof k_pol_keys[0]));
     if (policy && nkv > 0) {
         memset(kv, 0, XSETUP_KV_MAX * sizeof *kv);
         ota_answer(from, bearer, id, 400, "policy and setup keys go separately");
@@ -3046,6 +3074,31 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
             ota_answer(from, bearer, id, 400, "alerts: owner|open");
             return;
         }
+        /* The station's place from its owner's phone (15.1, 15.2): pos:-
+         * stops sharing it; a point comes with the range it is shared to
+         * (acc:, metres, 100 km when absent). Checked here, written below. */
+        char pos[48] = "", accv[16] = "";
+        uint32_t range = 100000;
+        bool has_pos = xprs_get_str(&p, "pos", pos, sizeof pos);
+        if (xprs_get_str(&p, "acc", accv, sizeof accv)) {
+            char *end = NULL;
+            double a = strtod(accv, &end);
+            if (end && (!strcmp(end, "km"))) a *= 1000;
+            else if (end && *end && strcmp(end, "m")) a = -1;
+            if (a < 1 || a > 20000000) {
+                ota_answer(from, bearer, id, 400, "acc: a distance, e.g. acc:10000m");
+                return;
+            }
+            range = (uint32_t)a;
+        }
+        if (has_pos && strcmp(pos, "-")) {
+            double la, lo;
+            if (sscanf(pos, "%lf,%lf", &la, &lo) != 2 || la < -90 || la > 90 ||
+                lo < -180 || lo > 180) {
+                ota_answer(from, bearer, id, 400, "pos: lat,lon or -");
+                return;
+            }
+        }
         if (xprs_get_str(&p, "use", v, sizeof v)) {
             if (strcmp(v, "all") && strcmp(v, "listed") && strcmp(v, "owners") &&
                 strcmp(v, "none")) {
@@ -3061,6 +3114,10 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
         if (xprs_get_str(&p, "alerts", v, sizeof v)) {
             xcfg_set("alerts", v);
             s_alrt_dirty = true;            /* whose alerts stand changed */
+        }
+        if (has_pos && !xwc_pos_set(pos, range)) {
+            ota_answer(from, bearer, id, 500, "pos: not kept");
+            return;
         }
         /* 11.7: the result states what IS, all five of them. */
         snprintf(fields, sizeof fields, "%s", pol_keys());
@@ -3306,7 +3363,8 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
         bool sealed = !has_cmd && xprs_get(&sp, "x", &vl);
         if (!sealed) {
             if (!has_cmd || strcmp(cmd, "set") != 0) break;
-            if (!has_any(&sp, k_pol_keys, 5) && !has_any(&sp, k_setup_clear,
+            if (!has_any(&sp, k_pol_keys, (int)(sizeof k_pol_keys / sizeof k_pol_keys[0])) &&
+                !has_any(&sp, k_setup_clear,
                                                         (int)(sizeof k_setup_clear /
                                                               sizeof k_setup_clear[0])))
                 break;                  /* a device cmd:set, not ours */
@@ -4497,10 +4555,25 @@ static int observation_beacon(const char *bearer, char *out, int cap,
             else snprintf(posf, sizeof posf, " pos:%s", pv);
         }
     }
+    /* What keeps it going (13.0.4), as its owner stated it: on the
+     * station's own observation, never on t:service (it would push an
+     * archiver's announcement past 250 bytes). */
+    char hwf[72] = "";
+    {
+        static const char *const k[4] = { "hw_source", "hw_backup", "hw_uplink", "hw_plan" };
+        static const char *const w[4] = { "source", "backup", "uplink", "plan" };
+        int o = 0;
+        const char *up = xcfg_get("hw_uplink", "");
+        for (int i = 0; i < 4 && o < (int)sizeof hwf - 1; i++) {
+            const char *v = xcfg_get(k[i], "");
+            if (!v[0] || (i == 3 && !strcmp(up, "none"))) continue;
+            o += snprintf(hwf + o, sizeof hwf - (size_t)o, " %s:%s", w[i], v);
+        }
+    }
     int fixed = (int)(sizeof "t:observation f:" - 1) + (int)strlen(s_call)
               + (int)(sizeof " link:" - 1) + (int)strlen(bearer)
               + (int)(sizeof " peers:" - 1) + 3 + an + (int)strlen(lx) + acn
-              + (int)strlen(posf);
+              + (int)strlen(posf) + (int)strlen(hwf);
     int budget = room - fixed - sign_room;
 
     char hears[208];
@@ -4509,8 +4582,8 @@ static int observation_beacon(const char *bearer, char *out, int cap,
     int hn = xst_hears_render(bearer, 600, budget, hears, sizeof hears,
                               &total, q, sizeof q);
 
-    int n = snprintf(out, (size_t)cap, "t:observation f:%s link:%s peers:%d%s%s%s%s",
-                     s_call, bearer, total, acct, posf, lx, anc);
+    int n = snprintf(out, (size_t)cap, "t:observation f:%s link:%s peers:%d%s%s%s%s%s",
+                     s_call, bearer, total, acct, posf, hwf, lx, anc);
     if (acn > 0 && n > 0 && n < cap) {
         s_anchor_due = false;
         ESP_LOGI(TAG, "clock: epoch %u anchored on %s (%s)", (unsigned)boot_epoch(),
@@ -7969,6 +8042,72 @@ static void zapi_restart(void)
     s_rekey_at_ms = now_ms() + 4000;
     s_restart_why = "cmd:zrestart";
     s_rekey_reboot = true;
+}
+
+/* cmd:zbearers (xdiag_cfg_t.zbearers): the owner's usage profile, which
+ * bearers this station keeps on. Reported for every one it has; switched
+ * for the ones that take a switch: Bluetooth (from the next start, where
+ * the controller is brought up), ESP-NOW, WiFi and its own hotspot (at
+ * once). LoRa's mode stays a cmd:set lora: (14.8). Never cuts the bearer
+ * the ask came on without force=1: the owner would lose the station. */
+static int zapi_bearers(const char *zd, const char *bearer, xz_t *z, char *m, int mcap)
+{
+    static const char *const known[] = { "ble", "espnow", "wifi", "ap", "force", NULL };
+    char bad[24], v[8];
+    if (xz_unknown(zd, known, bad, sizeof bad)) {
+        snprintf(m, (size_t)mcap, "unknown %s", bad);
+        return 400;
+    }
+    const char *keys[4] = { "ble", "espnow", "wifi", "ap" };
+    int want[4] = { -1, -1, -1, -1 };
+    for (int i = 0; i < 4; i++) {
+        if (!xz_get(zd, keys[i], v, sizeof v)) continue;
+        if (strcmp(v, "on") && strcmp(v, "off")) {
+            snprintf(m, (size_t)mcap, "%s=on|off", keys[i]);
+            return 400;
+        }
+        want[i] = !strcmp(v, "on");
+    }
+    if (want[0] >= 0 && !s_board->ble) {
+        snprintf(m, (size_t)mcap, "no Bluetooth on this station");
+        return 501;
+    }
+    bool force = xz_get(zd, "force", v, sizeof v) && !strcmp(v, "1");
+    const char *b = bearer ? bearer : "";
+    bool cuts = (want[0] == 0 && !strcmp(b, "ble")) ||
+                (want[1] == 0 && !strcmp(b, "espnow")) ||
+                ((want[2] == 0 || want[3] == 0) && (!strcmp(b, "lan") || !strcmp(b, "rns")));
+    if (cuts && !force) {
+        snprintf(m, (size_t)mcap, "that is the bearer this ask came on: force=1");
+        return 409;
+    }
+    if (want[0] >= 0) xcfg_set_bool("ble_on", want[0] == 1);
+    if (want[1] >= 0) xcfg_set_bool("espnow_on", want[1] == 1);
+    if (want[2] == 0) {
+        xcfg_set_bool("wifi_on", false);
+        s_wjoin.active = false;
+        esp_wifi_disconnect();
+    } else if (want[2] == 1 && !xcfg_get_bool("wifi_on", true)) {
+        xcfg_set_bool("wifi_on", true);
+        esp_wifi_connect();
+    }
+    if (want[3] >= 0) s_ap_want = want[3];
+
+    if (s_board->ble) {
+        /* What it is set to, and /restart when the radio is not that yet:
+         * Bluetooth is brought up at start only. */
+        bool on = xcfg_get_bool("ble_on", true);
+        xz_item(z, "ble");
+        xz_part(z, on ? "on" : "off");
+        if (on != s_ble_started) xz_part(z, "restart");
+        xz_close(z);
+    }
+    xz_put(z, "espnow", xcfg_get_bool("espnow_on", XPRS_ESPNOW_DEFAULT_ON) ? "on" : "off");
+    xz_put(z, "wifi", xcfg_get_bool("wifi_on", true) ? "on" : "off");
+    xz_put(z, "ap", (s_ap_want >= 0 ? s_ap_want == 1 : xcfg_get_bool("ap_on", true)) ? "on" : "off");
+    if (s_board->lora) xz_put(z, "lora", xprslora_mode_name(xprslora_mode()));
+    xz_put(z, "rns", xprsrns_is_up() ? "up" : "down");
+    return 200;
 }
 
 static void zapi_vol(xz_t *z, const char *name, const char *mount)
@@ -12116,6 +12255,7 @@ void xapp_run(const xapp_board_t *board)
         dc.zstore = zapi_store;
         dc.zstore_limit = true;
         dc.zstore_clear = true;
+        dc.zbearers = zapi_bearers;
         dc.restart = zapi_restart;
         xdiag_init(&dc);
     }
@@ -12184,6 +12324,7 @@ void xapp_run(const xapp_board_t *board)
 #endif
         heap_mark("before ble");
         if (xprsble_start(s_call) == ESP_OK) {
+            s_ble_started = true;
             xprsble_set_rx_cb(on_ble);
             /* The long window until there is a WiFi link to share the radio
              * with: ble_duty_apply(), from idx_task. */

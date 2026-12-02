@@ -556,7 +556,7 @@ have:
 enum { XD_NONE = 0, XD_DIAG, XD_CORE, XD_LOG,
        /* The owner's station API (docs/station-api.md); XD_ZPAGE is not a
         * command but the paging of their answers. */
-       XD_CAPS, XD_NET, XD_STORE, XD_RESTART, XD_ZPAGE };
+       XD_CAPS, XD_NET, XD_STORE, XD_BEARERS, XD_RESTART, XD_ZPAGE };
 
 static struct {
     volatile bool pending;
@@ -583,6 +583,7 @@ static int cmd_code(const char *cmd)
     if (strcmp(cmd, "zcaps") == 0) return XD_CAPS;
     if (strcmp(cmd, "znet") == 0)  return XD_NET;
     if (strcmp(cmd, "zstore") == 0) return XD_STORE;
+    if (strcmp(cmd, "zbearers") == 0) return XD_BEARERS;
     if (strcmp(cmd, "zrestart") == 0) return XD_RESTART;
     return XD_NONE;
 }
@@ -1051,6 +1052,7 @@ static void zcaps_items(xz_t *z)
     for (size_t i = 0; i < sizeof always / sizeof always[0]; i++)
         xz_put(z, "cmd", always[i]);
     if (s_cfg.zstore) xz_put(z, "cmd", "zstore");
+    if (s_cfg.zbearers) xz_put(z, "cmd", "zbearers");
     if (s_cfg.restart) xz_put(z, "cmd", "zrestart");
     if (s_cfg.zstore && s_cfg.zstore_limit) xz_put(z, "store", "limit");
     if (s_cfg.zstore && s_cfg.zstore_clear) xz_put(z, "store", "clear");
@@ -1207,6 +1209,31 @@ static void answer_zapi(const xprs_t *p, int c, const char *from,
         s_rst.magic = XD_RST_MAGIC;
         snprintf(s_rst.id, sizeof s_rst.id, "%s", id);
         s_restart_due = now_ms ? now_ms : 1;
+        return;
+    }
+    if (c == XD_BEARERS) {
+        xz_t z;
+        char zd[96] = "", m[64] = "";
+        if (!s_cfg.zbearers) {
+            air_result(from, bearer, id, 501, NULL, "no bearer switches here");
+            if (act) xauth_remember(id, 501);
+            return;
+        }
+        if (act) xprs_get_str(p, "zd", zd, sizeof zd);
+        if (!zbegin(&z)) {
+            air_result(from, bearer, id, 500, NULL, "no memory");
+            if (act) xauth_remember(id, 500);
+            return;
+        }
+        int code = s_cfg.zbearers(zd, bearer, &z, m, sizeof m);
+        if (code != 200) {
+            zfree();
+            air_result(from, bearer, id, code, NULL, m[0] ? m : NULL);
+            if (act) xauth_remember(id, code);
+            return;
+        }
+        xz_done(&z);
+        zanswer(from, bearer, id, now_ms, act);
         return;
     }
     if (c == XD_STORE) {

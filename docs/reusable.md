@@ -544,3 +544,9 @@ reuse potential.
 - A cache in NVS is saved on a long cadence (`MT_KEYS_SAVE_MS`, 30 min;
   `XPWR_SAVE_MIN_MS`, 10 min): a 24 KB NVS rewritten every minute runs out of
   pages to collect into.
+- **`xwc_pos_set(latlon|"-", range_m)`** (xwc.c): the station's place from
+  anywhere that is not its page (an owner's `cmd:set pos: acc:`), snapped to
+  the nearest allowed range not finer than asked; `pol_keys()` reports it back.
+- **A new owner switch is a z-command with `zd:` items** (`cmd:zbearers`,
+  `zapi_bearers`): one `xdiag_cfg_t` hook, answered in the same items it was
+  asked with, `409` + `force=1` for anything that cuts the asker's own link.

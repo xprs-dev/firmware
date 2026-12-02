@@ -990,6 +990,20 @@ bool xwc_pos_found(const char *latlon)
     return true;
 }
 
+bool xwc_pos_set(const char *latlon, uint32_t range_m)
+{
+    if (!latlon || !s_cb.kv_set) return false;
+    if (!strcmp(latlon, "-")) return s_cb.kv_set("wc_psh", "0");
+    if (!xwc_pos_found(latlon)) return false;
+    /* The ranges run widest first: the first not finer than asked. */
+    uint32_t r = xprs_pos_ranges_m[0];
+    for (int i = 0; i < XPRS_POS_RANGES; i++)
+        if (xprs_pos_ranges_m[i] >= range_m) r = xprs_pos_ranges_m[i];
+    char v[12];
+    snprintf(v, sizeof v, "%u", (unsigned)r);
+    return s_cb.kv_set("wc_prg", v) && s_cb.kv_set("wc_psh", "1");
+}
+
 /* Asking now, and not long ago. */
 static bool pos_asking(void)
 {

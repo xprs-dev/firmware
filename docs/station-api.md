@@ -136,6 +136,33 @@ Answers `202`, then restarts. A board reboots, a server exits for its
 service manager to start it again. A phone or desktop answers `501`: it
 cannot restart itself.
 
+## 5a. `cmd:zbearers`: which radios it keeps on
+
+Its usage profile. A plain ask answers one item per bearer it has:
+
+```
+zd:ble=on,espnow=off,wifi=on,ap=on,lora=meshtastic,rns=up
+```
+
+`ble`, `espnow`, `wifi`, `ap` are `on`/`off` and switch with
+`zd:ble=off,espnow=on...`: ESP-NOW, WiFi and the hotspot at once, Bluetooth
+from the next start (answered `on/restart` or `off/restart` until then).
+`lora` names the mode (`cmd:set lora:` changes it, 14.8) and `rns` says
+`up`/`down`; neither switches here. Switching off the bearer the ask came on
+(Bluetooth, ESP-NOW, or WiFi/hotspot for a LAN or Reticulum ask) is refused
+with `409` unless the ask adds `force=1`: the owner would lose the station.
+A phone or server does not answer it (`zcaps` leaves it out).
+
+**In `cmd:set`** (XPRS.md 11.4), beside the policy keys, an owner sets:
+
+- `pos:<lat,lon> acc:<m>` the station's place, kept as the point and
+  announced as the square of that range (15.1, 15.2), or `pos:-` to stop
+  announcing it. The policy (`s:policy`, the result) then says `pos:`/`acc:`
+  as everybody hears it. The Devices page sends this phone's own shared
+  position, never finer than the phone shares.
+- `source: backup: uplink: plan:` what keeps it going (13.0.4), setup keys
+  in the clear, `-` takes one back; aired on the station's observation.
+
 ## 6. Other ways in
 
 The same commands, with the same `zd:` answers, are meant to be reachable

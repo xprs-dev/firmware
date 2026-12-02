@@ -128,6 +128,16 @@ static void test_values(void)
     CHECK(!xsetup_check("region", "eu"), "a short one");
     CHECK(xsetup_check("region", "EU"), "lowercase, as the table has it");
     CHECK(xsetup_check("region", "e"), "and long enough to mean something");
+    /* 13.0.4: what keeps a station going, stated by its owner. */
+    CHECK(xsetup_is_key("source") && xsetup_is_key("backup") && xsetup_is_key("uplink") &&
+          xsetup_is_key("plan"), "source/backup/uplink/plan are setup keys");
+    CHECK(!xsetup_check("source", "solar") && !xsetup_check("source", "grid"), "a 14.3 source");
+    CHECK(xsetup_check("source", "sunshine"), "not a 14.3 word");
+    CHECK(!xsetup_check("backup", "ups") && !xsetup_check("backup", "none") &&
+          !xsetup_check("backup", "battery"), "a backup");
+    CHECK(!xsetup_check("uplink", "satellite") && xsetup_check("uplink", "fibre"), "an uplink of 13.0.4");
+    CHECK(!xsetup_check("plan", "unlimited") && xsetup_check("plan", "capped"), "limited or unlimited");
+    CHECK(!xsetup_check("source", "-") && !xsetup_check("plan", "-"), "- takes a statement back");
     CHECK(xsetup_is_key("freq") && xsetup_is_key("region"),
           "both are setup keys");
     CHECK(xsetup_check("lora", "lorawan") && xsetup_check("lora", "XPRS"),
