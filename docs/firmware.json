@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-22T22:59:25Z",
+  "generated": "2026-12-02T10:12:20Z",
   "publisher": {
     "callsign": "X1WATT",
     "key": "7756ba1e8d04b9eea1bd7e8be8e573b93add4cbfd388abe7bb1bf6673e7b47e9"
@@ -77,73 +77,73 @@
     ]
   },
   "beta": {
-    "listing": "b49738d8e1d31a4ae6d2224be03aabfcfd63ff835906b428bd28318744c78332",
-    "listing_text": "XFL1\n9hlqgL0nEOlDN7T2bzcoRzlUruiyb7zTBPg8z8oGgr0.bin 1547216 epaper-1in54-0.6.0-beta.10.bin\nTZtEyvx7b4esJgoZrmwVf5BAIKn1RJgRNjlflEpPsZE.bin 1356864 esp32c3-mini-0.6.0-beta.10.bin\nI1N5FaqKjACsiVX7kwYYSK-z1jxcnA5XZ237vbby50I.bin 1493280 generic-0.6.0-beta.10.bin\nUSjF-HSQhBd6KTNOVpKS-m9UGtgeR_gbN9oBBlwonBc.bin 1536352 heltec-v3-0.6.0-beta.10.bin\nPEPZZJdjmImMa3_wDv1dYBqc_i8UQeGJO1hYon08sHY.bin 1634416 m5stack-core-0.6.0-beta.10.bin\nxQjL_KtEUWBhlKw80AQjzBna7R_T7lvDiF2Rsj_8q9k.bin 1851248 tdeck-0.6.0-beta.10.bin\nEeLIFCQO1kfVjiz-jENWidweY-JZEW4ibY8Aib4zt1k.bin 1499664 tdongle-s3-0.6.0-beta.10.bin\n",
+    "listing": "37295533887104b20c87d2e24c25be2c5e1db62fc1d41de2d6f5606b1c7c97e5",
+    "listing_text": "XFL1\ni-5rfhYqeP1g5iQbAmQ1pRB0YuRGUaCuP7WYAgb_zzo.bin 1661264 epaper-1in54-0.7.0-beta.1.bin\noUMEAQ345U_c78uS8kQIB9TX2KMoQMYb7REJke2qHoQ.bin 1547008 esp32c3-mini-0.7.0-beta.1.bin\nY5fFJ4Xv4-P_0Yp3JVVCTaSDD9a1aScaLi73u5YvocM.bin 1546288 generic-0.7.0-beta.1.bin\naLivrZ9MRvD_jI7D4750S0Oqpf2Eb_bDqGjERxPp7tU.bin 1698448 heltec-v3-0.7.0-beta.1.bin\nX-_Y-s5OvjAvYywWejWAV7nEA6gn_Ch8JsB1aHg2GeI.bin 1714832 m5stack-core-0.7.0-beta.1.bin\nGSxAd2lr6BazcACtJ7ESiiiUszufPM4YQbPTTV257nk.bin 2033488 tdeck-0.7.0-beta.1.bin\nzkvy9BuzPbJfeJjgo4n190utHKyFT5dXxDBg70oS_tk.bin 1676976 tdongle-s3-0.7.0-beta.1.bin\n",
     "wires": [
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:tJc42OHTGkrm0iJL4Dqr_P1j_4NZBrQovSgxh0THgzI.xfl kind:folder count:7 size:10919040 sig:%12f$tiFFB7CUf-2n#c]BgG^aZ_v,4Xh-W5o2ajF>Nq(YAh<#vn#ZeF,eC<0 m:XPRS firmware beta",
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:9hlqgL0nEOlDN7T2bzcoRzlUruiyb7zTBPg8z8oGgr0.bin size:1547216 tag:beta name:epaper-1in54-0.6.0-beta.10.bin sig:-l6)]dwe-/f-Rotrr&D+B,,JK9jCQ)EI[)QO;72o2HH?;^5rY.p6I5SYLR]Q",
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:TZtEyvx7b4esJgoZrmwVf5BAIKn1RJgRNjlflEpPsZE.bin size:1356864 tag:beta name:esp32c3-mini-0.6.0-beta.10.bin sig:MC$DE[w.LVTXF-2r%tW+BX1MMi=8>qEFVuwVeDU!)1LoDce3?GuJRbLGc+@O",
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:I1N5FaqKjACsiVX7kwYYSK-z1jxcnA5XZ237vbby50I.bin size:1493280 tag:beta name:generic-0.6.0-beta.10.bin sig:WFKCsf/Y?asg[RgP&k&h-kP8pRAYM/GxxurQy6_vAODrj[sQX.wWSKI>6nGY",
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:USjF-HSQhBd6KTNOVpKS-m9UGtgeR_gbN9oBBlwonBc.bin size:1536352 tag:beta name:heltec-v3-0.6.0-beta.10.bin sig:HCh?m)ZpY)T$<#gdsi!E[dBCUi%?OVz3_.SK8Q5)BIy5x13.R)dy(q5OnSE(",
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:PEPZZJdjmImMa3_wDv1dYBqc_i8UQeGJO1hYon08sHY.bin size:1634416 tag:beta name:m5stack-core-0.6.0-beta.10.bin sig:*V6EqQoQleCqcQ?SxQngd7v-7HALYQT##@hH+2KmF-?e=K<RkiycsJzj4lyz",
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:xQjL_KtEUWBhlKw80AQjzBna7R_T7lvDiF2Rsj_8q9k.bin size:1851248 tag:beta name:tdeck-0.6.0-beta.10.bin sig:IGpI]=W$lV]q!_oO8+FP=Z*/lx@@J.d$ki0)v_NdJF-Ka/bg.4JWzrO6pHGh",
-      "t:file f:X1WATT ts:2026-11-22_22:51:17 file:EeLIFCQO1kfVjiz-jENWidweY-JZEW4ibY8Aib4zt1k.bin size:1499664 tag:beta name:tdongle-s3-0.6.0-beta.10.bin sig:j>0;;2qIdEe,[PD/+t4O>oh-xh79ut/TJhDMT;MMgS2oSycb)lUa^n([9NqY"
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:NylVM4hxBLIMh9LiTCW-LF4dti_B1B3i1vVgaxx8l-U.xfl kind:folder count:7 size:11878304 sig:pW2/Lpiel.cMg%aw__nTf$ssE3TpAMD=pOb&9B.m.elB3blTr(7JJ4l>Mn[u m:XPRS firmware beta",
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:i-5rfhYqeP1g5iQbAmQ1pRB0YuRGUaCuP7WYAgb_zzo.bin size:1661264 tag:beta name:epaper-1in54-0.7.0-beta.1.bin sig:^A#hpsXRld0ls41$@2KIwE=<*+M(JwS@YbHOo)w?-___#N5Ftc*J[PGAIbp+",
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:oUMEAQ345U_c78uS8kQIB9TX2KMoQMYb7REJke2qHoQ.bin size:1547008 tag:beta name:esp32c3-mini-0.7.0-beta.1.bin sig:w*1Xz<^TB!J4,M4#&V&?*rfo-r(Vjz(Ilu0p<1E0z%^t53O!5%Nj_W!hkMUH",
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:Y5fFJ4Xv4-P_0Yp3JVVCTaSDD9a1aScaLi73u5YvocM.bin size:1546288 tag:beta name:generic-0.7.0-beta.1.bin sig:6oDClgf2!tH)h+TFV(WQGk_Tw+wbJ$p6oDFaW(ZailGsmbMQ-BG(jKLK%Z-<",
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:aLivrZ9MRvD_jI7D4750S0Oqpf2Eb_bDqGjERxPp7tU.bin size:1698448 tag:beta name:heltec-v3-0.7.0-beta.1.bin sig:7jgoY%<2?;h%fJHwM<g2ogztu/n.6^h/m]I(!=TSe!u5e2?848v^[*cD&jz<",
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:X-_Y-s5OvjAvYywWejWAV7nEA6gn_Ch8JsB1aHg2GeI.bin size:1714832 tag:beta name:m5stack-core-0.7.0-beta.1.bin sig:Jq)^X%w5.5/2EJE%V=F6+8JTom7wWG)]jCU)?zrui=nE<xCprjhB#)JN#.gq",
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:GSxAd2lr6BazcACtJ7ESiiiUszufPM4YQbPTTV257nk.bin size:2033488 tag:beta name:tdeck-0.7.0-beta.1.bin sig:KHqyT8@BKPGf/z9jh1]<#Agw&dJztpKLKeSTmSihk^jomN@)$]ya%DSy)$nF",
+      "t:file f:X1WATT ts:2026-12-02_10:12:20 file:zkvy9BuzPbJfeJjgo4n190utHKyFT5dXxDBg70oS_tk.bin size:1676976 tag:beta name:tdongle-s3-0.7.0-beta.1.bin sig:-p<cpZ7?j[mEA].QyJemsB+jCI5t8)F;Jr8^$GIeGO(BDxaBmnk,;aP5J[jk"
     ],
     "members": [
       {
         "board": "epaper-1in54",
-        "version": "0.6.0-beta.10",
-        "name": "epaper-1in54-0.6.0-beta.10.bin",
-        "sha256": "f6196a80bd2710e94337b4f66f3728473954aee8b26fbcd304f83ccfca0682bd",
-        "size": 1547216,
+        "version": "0.7.0-beta.1",
+        "name": "epaper-1in54-0.7.0-beta.1.bin",
+        "sha256": "8bee6b7e162a78fd60e6241b026435a5107462e44651a0ae3fb5980206ffcf3a",
+        "size": 1661264,
         "url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/epaper-1in54/prebuilt-beta/firmware.bin"
       },
       {
         "board": "esp32c3-mini",
-        "version": "0.6.0-beta.10",
-        "name": "esp32c3-mini-0.6.0-beta.10.bin",
-        "sha256": "4d9b44cafc7b6f87ac260a19ae6c157f904020a9f544981136395f944a4fb191",
-        "size": 1356864,
+        "version": "0.7.0-beta.1",
+        "name": "esp32c3-mini-0.7.0-beta.1.bin",
+        "sha256": "a14304010df8e54fdcefcb92f2440807d4d7d8a32840c61bed110991edaa1e84",
+        "size": 1547008,
         "url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/esp32c3-mini/prebuilt-beta/firmware.bin"
       },
       {
         "board": "generic",
-        "version": "0.6.0-beta.10",
-        "name": "generic-0.6.0-beta.10.bin",
-        "sha256": "23537915aa8a8c00ac8955fb93061848afb3d63c5c9c0e57676dfbbdb6f2e742",
-        "size": 1493280,
+        "version": "0.7.0-beta.1",
+        "name": "generic-0.7.0-beta.1.bin",
+        "sha256": "6397c52785efe3e3ffd18a772555424da4830fd6b569271a2e2ef7bb962fa1c3",
+        "size": 1546288,
         "url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/generic/prebuilt-beta/firmware.bin"
       },
       {
         "board": "heltec-v3",
-        "version": "0.6.0-beta.10",
-        "name": "heltec-v3-0.6.0-beta.10.bin",
-        "sha256": "5128c5f8749084177a29334e569292fa6f541ad81e47f81b37da01065c289c17",
-        "size": 1536352,
+        "version": "0.7.0-beta.1",
+        "name": "heltec-v3-0.7.0-beta.1.bin",
+        "sha256": "68b8afad9f4c46f0ff8c8ec3e3be744b43aaa5fd846ff6c3a868c44713e9eed5",
+        "size": 1698448,
         "url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/heltec-v3/prebuilt-beta/firmware.bin"
       },
       {
         "board": "m5stack-core",
-        "version": "0.6.0-beta.10",
-        "name": "m5stack-core-0.6.0-beta.10.bin",
-        "sha256": "3c43d964976398898c6b7ff00efd5d601a9cfe2f1441e1893b5858a27d3cb076",
-        "size": 1634416,
+        "version": "0.7.0-beta.1",
+        "name": "m5stack-core-0.7.0-beta.1.bin",
+        "sha256": "5fefd8face4ebe302f632c167a358057b9c403a827fc287c26c07568783619e2",
+        "size": 1714832,
         "url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/m5stack-core/prebuilt-beta/firmware.bin"
       },
       {
         "board": "tdeck",
-        "version": "0.6.0-beta.10",
-        "name": "tdeck-0.6.0-beta.10.bin",
-        "sha256": "c508cbfcab4451606194ac3cd00423cc19daed1fd3ee5bc3885d91b23ffcabd9",
-        "size": 1851248,
+        "version": "0.7.0-beta.1",
+        "name": "tdeck-0.7.0-beta.1.bin",
+        "sha256": "192c4077696be816b37000ad27b1128a2894b33b9f3cce1841b3d34d5db9ee79",
+        "size": 2033488,
         "url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/tdeck/prebuilt-beta/firmware.bin"
       },
       {
         "board": "tdongle-s3",
-        "version": "0.6.0-beta.10",
-        "name": "tdongle-s3-0.6.0-beta.10.bin",
-        "sha256": "11e2c814240ed647d58e2cfe8c435689dc1e63e259116e226d8f0089be33b759",
-        "size": 1499664,
+        "version": "0.7.0-beta.1",
+        "name": "tdongle-s3-0.7.0-beta.1.bin",
+        "sha256": "ce4bf2f41bb33db25f7898e0a389f5f74bad1cac854f9757c43060ef4a12fed9",
+        "size": 1676976,
         "url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/tdongle-s3/prebuilt-beta/firmware.bin"
       }
     ]
