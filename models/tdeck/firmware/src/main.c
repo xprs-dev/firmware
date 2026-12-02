@@ -634,6 +634,10 @@ static void input_probe(void)
 }
 #endif /* TDECK_INPUT_PROBE */
 
+#ifndef TDECK_SCRIPT_SPIKE
+#define TDECK_SCRIPT_SPIKE 0
+#endif
+
 void app_main(void)
 {
     board_power_up();
@@ -652,7 +656,13 @@ void app_main(void)
      * sequence is queued now and drained by the script task as it comes up;
      * the non-terminating case waits for the station to finish booting before
      * it starts, so reachability is measured against a running station. */
+    /* Off unless built with -DTDECK_SCRIPT_SPIKE=1 (2026-12-02): the spike
+     * claims a 12 KB INTERNAL stack on every boot for a host no station runs
+     * yet, and the T-Deck X3SEP2 then had too little internal heap left for
+     * BLE and its archive writer (docs/esp32.md, the measured floors). */
+#if TDECK_SCRIPT_SPIKE
     if (xs_start() == ESP_OK) xs_spike(120);
+#endif
 
     /* No GT911 answered: say so in the descriptor, so the bar keeps the
      * button legends instead of naming taps nobody can make. */

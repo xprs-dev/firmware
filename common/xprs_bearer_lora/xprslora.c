@@ -28,6 +28,8 @@
 #include "xprsbearer.h"
 #include "xb_airtime.h"
 
+#include "xprs_psram.h"
+
 static const char *TAG = "xprslora";
 
 /* Heap, not BSS, and only once the radio is really there.
@@ -1105,8 +1107,12 @@ esp_err_t xprslora_start(const char *callsign, const xprslora_cfg_t *cfg)
     s_mutex = xSemaphoreCreateMutex();
     s_mt_mutex = xSemaphoreCreateRecursiveMutex();
     if (!s_mutex || !s_mt_mutex) return ESP_ERR_NO_MEM;
-    s_lora = calloc(1, sizeof *s_lora);
-    s_qos = calloc(1, sizeof *s_qos);
+    /* PSRAM when the board has it (xprs_big_calloc), like the LAN bearer's:
+     * both are task-context state -- the receive ISR only sets s_rx_pending
+     * -- and on the T-Deck they were kilobytes of the internal heap that
+     * BLE and the archive writer then could not have (2026-12-02). */
+    s_lora = xprs_big_calloc(1, sizeof *s_lora);
+    s_qos = xprs_big_calloc(1, sizeof *s_qos);
     if (!s_lora || !s_qos) {
         free(s_lora);
         free(s_qos);
@@ -1237,7 +1243,12 @@ esp_err_t xprslora_start(const char *callsign, const xprslora_cfg_t *cfg)
      * loaded T-Deck refused on the bench, 2026-10-03 (docs/esp32.md, "Create
      * the big task stacks first").
      */
-    if (lr_psram_for(sizeof(lr_mc_state_t))) mc_worker_claim();
+    /* Only when this boot's mode bridges MeshCore (2026-12-02): held on
+     * every PSRAM board whatever the mode, the 6 KB sat idle on the T-Deck
+     * X3SEP2 in `meshtastic` mode while BLE and its archive writer failed
+     * for want of internal heap. Switching to `meshcore` or `both` later
+     * still claims it when the mode is entered, and says so if it cannot. */
+    if (lr_psram_for(sizeof(lr_mc_state_t)) && lr_serves(LR_NET_MC)) mc_worker_claim();
 
     ESP_LOGI(TAG, "up in %s mode: %lu Hz SF%d/%luk, sync 0x%02X, %d dBm as %s"
              " -- %s: %lus of airtime an hour, %lus reserved",

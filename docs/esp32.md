@@ -1375,6 +1375,23 @@ different rows -- one of them on Restart. Back out to a known state (send
 more `U`s than the list has rows) before navigating by count, or use the
 purpose-made key (`W` = wipe) instead of driving the menu.
 
+### The T-Deck at its floor again (X3SEP2, 2026-12-02)
+
+`heap_mark()` at each step of `xapp_run` showed the internal heap at **1,088 bytes**
+after boot (largest 832), BLE failing `Malloc failed` and the archive writer never
+starting. Three things were taking it, none of them needed:
+
+| what | internal | now |
+|---|---|---|
+| the script host spike (`xs_start` in `models/tdeck/.../main.c`) | 12 KB stack | built only with `-DTDECK_SCRIPT_SPIKE=1` |
+| MeshCore's parked worker in `meshtastic` mode | 6 KB stack | claimed only when the mode bridges MeshCore |
+| `s_lora` / `s_qos` (`xb_t`, `xq_t`) | 9.4 KB | `xprs_big_calloc`, PSRAM (the ISR only sets a flag) |
+
+After: 30,392 free after boot, about 25,000 steady with min-ever 6,744 and the largest
+block 16,384; the archive writer's 8 KB stack is reserved in `.bss` (`xprsindex.c`).
+Still open: one 16,717-byte internal `calloc` a few seconds after WiFi joins fails
+(the size of an mbedTLS record buffer).
+
 ### Task stacks are heap, and these are the measured floors
 
 Every stack on this board comes out of the same ~15 KB, so they get trimmed --

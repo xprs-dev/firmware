@@ -591,6 +591,13 @@ static volatile bool s_wipe_req;   /* Settings asked for the archive to go */
 static RTC_NOINIT_ATTR uint32_t s_idx_lost_mark;
 static volatile bool s_idx_lost_req;
 
+/* Set when a walk could not read a directory or a file it listed: its sum
+ * is then a floor, not a count, and must never decide a format. On the
+ * T-Deck X3SEP2 (2026-12-02) one boot's walk came to 100 KB while the
+ * previous boot had opened 3.4 MB of archive on the same volume, and the
+ * check formatted it. */
+static bool s_walk_short;
+
 /* A volume nearly full whose files hold a quarter of it less than is used:
  * clusters the FAT marks taken that no file owns (idx_volume_damaged). */
 static bool idx_lost_space(uint64_t total, uint64_t freeb, uint64_t files)
@@ -4929,16 +4936,16 @@ static uint64_t on_idx(uint64_t b) { return (b + 4095u) & ~(uint64_t)4095u; }
 static uint64_t du(const char *path, int depth)
 {
     DIR *d = opendir(path);
-    if (!d) return 0;
+    if (!d) { if (errno != ENOENT) s_walk_short = true; return 0; }
     uint64_t sum = 0;
     struct dirent *e;
     char p[160];
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         int k = snprintf(p, sizeof p, "%s/%s", path, e->d_name);
-        if (k < 0 || k >= (int)sizeof p) continue;     /* too deep to name */
+        if (k < 0 || k >= (int)sizeof p) { s_walk_short = true; continue; }  /* too deep to name */
         struct stat st;
-        if (stat(p, &st) != 0) continue;
+        if (stat(p, &st) != 0) { s_walk_short = true; continue; }
         if (S_ISDIR(st.st_mode)) { if (depth > 0) sum += 4096u + du(p, depth - 1);  /* a directory is a cluster too */ }
         else sum += on_idx((uint64_t)st.st_size);
     }
@@ -4958,15 +4965,16 @@ static void storage_report(void)
                      (unsigned long long)(total / 1024), (unsigned long long)(freeb / 1024));
     DIR *d = opendir("/idx");
     if (!d) return;
+    s_walk_short = false;
     struct dirent *e;
     char p[160];
     uint64_t files = 4096;   /* the root directory */
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         int k = snprintf(p, sizeof p, "/idx/%s", e->d_name);
-        if (k < 0 || k >= (int)sizeof p) continue;
+        if (k < 0 || k >= (int)sizeof p) { s_walk_short = true; continue; }
         struct stat st;
-        if (stat(p, &st) != 0) continue;
+        if (stat(p, &st) != 0) { s_walk_short = true; continue; }
         uint64_t b = S_ISDIR(st.st_mode) ? 4096u + du(p, 3) : on_idx((uint64_t)st.st_size);
         files += b;
         if (n < (int)sizeof line - 24)
@@ -4981,7 +4989,9 @@ static void storage_report(void)
      * until the next reset. Twice running, ten minutes apart, so a file
      * being written (clusters taken, size not yet on disk) is not it. */
     static int lost_seen;
-    if (s_idx_own_flash && idx_lost_space(total, freeb, files)) {
+    if (s_walk_short) {
+        lost_seen = 0;      /* a count that is only a floor judges nothing */
+    } else if (s_idx_own_flash && idx_lost_space(total, freeb, files)) {
         ESP_LOGE(TAG, "storage: %lluK used, files hold %lluK -- the FAT has "
                       "lost the rest%s",
                  (unsigned long long)((total - freeb) / 1024),
@@ -8185,19 +8195,20 @@ esp_err_t xapp_mount_flash(void)
  * here is formatted with them), directories included. An entry claiming more
  * than the volume is a damaged directory sector read as a file, and counts
  * nothing. */
+
 static uint64_t idx_bytes_in_files(const char *dir, uint64_t total, int depth)
 {
     uint64_t sum = 4096;
     if (depth > 4) return sum;
     DIR *d = opendir(dir);
-    if (!d) return sum;
+    if (!d) { if (errno != ENOENT) s_walk_short = true; return sum; }
     struct dirent *e;
     char path[320];
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
         snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
         struct stat sb;
-        if (stat(path, &sb) != 0) continue;
+        if (stat(path, &sb) != 0) { s_walk_short = true; continue; }
         if (S_ISDIR(sb.st_mode)) {
             sum += idx_bytes_in_files(path, total, depth + 1);
         } else if ((uint64_t)sb.st_size <= total) {
@@ -8232,8 +8243,17 @@ static bool idx_volume_damaged(void)
                  (unsigned long long)(freeb / 1024u), (unsigned long long)(total / 1024u));
         return false;
     }
+    s_walk_short = false;
     uint64_t files = idx_bytes_in_files("/idx", total, 0);
     uint64_t used = total - freeb;
+    if (s_walk_short) {
+        ESP_LOGE(TAG, "storage: %llu KB of %llu used, files hold at least %llu KB, "
+                      "but a directory or file could not be read -- not judged, "
+                      "not formatted",
+                 (unsigned long long)(used / 1024u), (unsigned long long)(total / 1024u),
+                 (unsigned long long)(files / 1024u));
+        return false;
+    }
     bool damaged = idx_lost_space(total, freeb, files);
     /* Said every boot: one boot of a C3 (2026-11-14) let a volume through
      * that its next boot formatted, and that boot's numbers were nowhere. */
