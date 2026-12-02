@@ -1408,7 +1408,25 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
      * verifies a signature before each write, and mbedtls_ecp_muladd on
      * secp256k1 wants several kilobytes of its own; a stack overflow here
      * presents as a reboot loop, so this is sized generously on purpose. */
-    if (xTaskCreatePinnedToCore(xi_writer_task, "xprsidx_wr", XPRS_STACK_IDXWR, st, 2,
+    /* The first store's stack is reserved in .bss, not taken from the heap
+     * when the store opens: by then BLE, WiFi and the LVGL buffers have cut
+     * internal RAM into pieces, and on the T-Deck X3SEP2 (2026-12-02) no
+     * 8 KB piece was left -- the writer never started, the archive answered
+     * nothing, and the station's page and its owner's Devices panel went
+     * with it. A store opened again later (rare) asks the heap as before. */
+    static StackType_t s_wr_stack[XPRS_STACK_IDXWR / sizeof(StackType_t)];
+    static StaticTask_t s_wr_tcb;
+    static bool s_wr_static_used;
+    st->writer = NULL;
+    if (!s_wr_static_used) {
+        st->writer = xTaskCreateStaticPinnedToCore(xi_writer_task, "xprsidx_wr",
+                                                   XPRS_STACK_IDXWR / sizeof(StackType_t),
+                                                   st, 2, s_wr_stack, &s_wr_tcb,
+                                                   XPRS_WORK_CORE);
+        if (st->writer) s_wr_static_used = true;
+    }
+    if (!st->writer &&
+        xTaskCreatePinnedToCore(xi_writer_task, "xprsidx_wr", XPRS_STACK_IDXWR, st, 2,
                                 &st->writer, XPRS_WORK_CORE) != pdPASS) {
         XI_LOGW("writer task failed to start — nothing will reach the card");
         st->ready = false;
