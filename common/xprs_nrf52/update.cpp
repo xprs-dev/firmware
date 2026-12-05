@@ -156,6 +156,7 @@ static bool words_write(uint32_t addr, const uint32_t *src, uint32_t n)
 #define XFW_RAM __attribute__((section(".data.xfw_ram"), noinline, optimize("O1"), \
                                optimize("no-tree-loop-distribute-patterns")))
 static uint8_t *s_ipg;          /* the page being inflated, word-aligned (malloc) */
+static uint32_t s_idst = XFW_APP;   /* where it goes: APP, or BACKUP for the console 'Y' probe */
 
 XFW_RAM static void xfw_ram_page(uint32_t pgno, uint32_t bytes)
 {
@@ -164,7 +165,7 @@ XFW_RAM static void xfw_ram_page(uint32_t pgno, uint32_t bytes)
     volatile uint32_t *nvmc_erase = (volatile uint32_t *)0x4001E508;
     volatile uint32_t *wdt_rr0    = (volatile uint32_t *)0x40010600;
     *wdt_rr0 = 0x6E524635;                      /* keep the watchdog fed */
-    uint32_t dst = XFW_APP + pgno * XFW_PAGE;
+    uint32_t dst = s_idst + pgno * XFW_PAGE;
     *nvmc_cfg = 2;  while (!*nvmc_ready) { }
     *nvmc_erase = dst;
     while (!*nvmc_ready) { }
@@ -186,7 +187,7 @@ XFW_RAM static void xfw_ram_page(uint32_t pgno, uint32_t bytes)
 #define FWZ_BACK(pos, dist)                                                     \
     ((((pos) - (dist)) / XFW_PAGE) == ((pos) / XFW_PAGE)                        \
          ? s_ipg[((pos) - (dist)) & (XFW_PAGE - 1)]                             \
-         : *(const volatile uint8_t *)(XFW_APP + (pos) - (dist)))
+         : *(const volatile uint8_t *)(s_idst + (pos) - (dist)))
 #include "fwz_inflate.inc"
 #undef FWZ_NAME
 #undef FWZ_ATTR
@@ -198,6 +199,7 @@ XFW_RAM static void xfw_installer(uint32_t src_a, uint32_t len_a, uint32_t src_b
     volatile uint32_t *nvmc_cfg   = (volatile uint32_t *)0x4001E504;
     volatile uint32_t *nvmc_ready = (volatile uint32_t *)0x4001E400;
     volatile uint32_t *nvmc_erase = (volatile uint32_t *)0x4001E508;
+    s_idst = XFW_APP;
     for (int pass = 0; pass < 2; pass++) {
         uint32_t src = pass == 0 ? src_a : src_b;
         uint32_t len = pass == 0 ? len_a : len_b;
@@ -875,6 +877,41 @@ void xfw_selftest(void)
     Serial.printf("selftest: %ld bytes in staging, checked. Reinstalling the same image -- back in a moment on probation.\n", (long)z);
     Serial.flush(); delay(50);
     install_now((uint32_t)z, "selftest");
+}
+
+/* The console 'Y': the RAM inflater for real -- the same functions, the
+ * same flash writes -- but into BACKUP instead of over APP, then compared
+ * with what runs. BACKUP is smaller than the image, so the inflater stops
+ * at its end; the pages before that are compared. Ends in a reset. */
+void xfw_inflate_probe(void)
+{
+    uint32_t len = running_image_size();
+    Serial.printf("probe: compressing %lu bytes into staging\n", (unsigned long)len);
+    Serial.flush(); delay(50);
+    sd_softdevice_disable();
+    s_sink_base = XFW_STAGE; s_sink_max = XFW_STAGE_MAX;
+    int32_t z = fwz_deflate((const uint8_t *)XFW_APP, len, XFW_PAGE, region_sink, NULL);
+    s_ipg = (uint8_t *)malloc(XFW_PAGE);
+    if (z <= 0 || !s_ipg) { Serial.println("probe: no stream"); Serial.flush(); delay(50); NVIC_SystemReset(); }
+    s_idst = XFW_BACKUP;
+    uint32_t used = 0, t0 = millis();
+    __disable_irq();
+    int32_t n = xfw_ram_inflate((const uint8_t *)XFW_STAGE, (uint32_t)z, XFW_BACKUP_MAX, &used);
+    __enable_irq();
+    s_idst = XFW_APP;
+    uint32_t cmp = len < XFW_BACKUP_MAX - 2 * XFW_PAGE ? len : XFW_BACKUP_MAX - 2 * XFW_PAGE;
+    const uint8_t *a = (const uint8_t *)XFW_APP, *b = (const uint8_t *)XFW_BACKUP;
+    uint32_t diff = cmp, ndiff = 0;
+    for (uint32_t i = 0; i < cmp; i++) if (a[i] != b[i]) { if (diff == cmp) diff = i; ndiff++; }
+    Serial.printf("probe: stream %ld, inflate returned %ld in %lu ms (irq off), compared %lu bytes: %s",
+                  (long)z, (long)n, (unsigned long)(millis() - t0), (unsigned long)cmp, ndiff ? "DIFFER" : "identical");
+    if (ndiff) {
+        Serial.printf(" -- %lu bytes differ, first at +%lu:", (unsigned long)ndiff, (unsigned long)diff);
+        for (uint32_t i = diff; i < diff + 16 && i < cmp; i++) Serial.printf(" %02x/%02x", a[i], b[i]);
+    }
+    Serial.println();
+    Serial.flush(); delay(200);
+    NVIC_SystemReset();
 }
 
 const char *xfw_version(void) { return XPRS_FW_VERSION; }

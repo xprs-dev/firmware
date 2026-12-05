@@ -90,6 +90,8 @@ void xfw_tick(uint32_t now_ms, bool radio_up);
 /* The console self-test: exercise the whole flash path with the same
  * image as payload, then reboot into it on probation. Non-destructive. */
 void xfw_selftest(void);
+/* The console 'Y': the RAM inflater into BACKUP, compared with APP; resets. */
+void xfw_inflate_probe(void);
 
 const char *xfw_version(void);
 bool        xfw_probation(void);
