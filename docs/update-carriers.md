@@ -1,0 +1,403 @@
+# Firmware updates that reach a station nobody can visit
+
+A station on a tower is updated over the air or not at all. Today that works
+for an ESP32 station with a network (it fetches its own image, `xprs_fwfetch`,
+spec 11.8) and, from a desktop script only, for the nRF52 stations
+(`tools/push_firmware_p1.py`). This page is the plan and the protocol that
+make it work for every XPRS station, from the owner's phone:
+
+- **over XPRS LoRa, through another of the owner's stations** (a *carrier*),
+  for a station out of Bluetooth range;
+- **over Bluetooth, from the phone**, for a station within reach;
+- **over a USB cable, from the app**, for an nRF52 board on the desk
+  (SenseCAP P1-Pro, SenseCAP T1000-E), which the app's flasher cannot do
+  today (it speaks only the ESP32 ROM protocol).
+
+Decisions taken with the owner (2026-12-05): transfers ride **XPRS's own LoRa
+channel**, not Meshtastic's LongFast (we update our own stations, we do not
+need anybody else's network for it); a **remote LoRa update through a carrier
+is required**; Bluetooth from the phone and the nRF52 cable are both wanted;
+the rooftop P1-Pro (X3S7S8) comes down to the desk for the first tests.
+
+Spec: XPRS.md 11.8 ("Who brings the bytes", "A station that delivers for its
+owner"). Everything below that is not in the spec is an owner z-command or a
+binary lane outside XPRS text, by the rule that admin commands stay out of
+XPRS.md.
+
+---
+
+## 1. The plan
+
+1. **Publish signed nRF52 images.** `sensecap-p1-pro` and `sensecap-t1000e`
+   join `.github/workflows/build.yml` and `tools/build-published.sh`. Each
+   release folder carries, per board: `firmware.bin` (the image the radio
+   path sends, the bytes the approval covers), `firmware.zip` (the Adafruit
+   serial-DFU package for the cable), `firmware.uf2` (drag-and-drop
+   fallback), and the publisher's approval signature over
+   `xprsfw1 <board> <ver> <size> <sha256>` (11.8). Beta and stable as for
+   the ESP32 boards. `docs/boards.json` gets `flash_port: nrf52-dfu` and the
+   board's USB IDs.
+2. **A carrier station.** The owner's phone signs one `cmd:update` for the
+   target and one `cmd:zcarry` for a station of theirs that reaches it. The
+   carrier gets the image (from the publisher's folder, or handed over by the
+   phone), verifies it, delivers the target's `cmd:update` on the owner's
+   behalf, sends the image within its airtime budget, answers the target's
+   requests for what is missing, and reports progress to the owner. ESP32
+   stations are carriers (the T-Deck X3SEP2 first); the receiving side is
+   the nRF52 `update.cpp` today and an ESP32 receiver next (section 2.6).
+3. **Spend less air.** A binary lane on LoRa (XBLOB-L, section 2.4) instead
+   of base85 text; a **delta against the image the target runs**, compressed
+   (section 2.5). A full image becomes the first-update worst case.
+4. **Transfers on XPRS LoRa, with a lease.** Carrier and target move to the
+   XPRS LoRa mode for the transfer and the target goes back to its
+   configured mode by itself when the lease runs out (section 2.3). A target
+   too old to know the lease is updated on the channel it is on, or first
+   by cable when it can come to a desk.
+5. **The phone as sender over Bluetooth** (section 2.7): the same signed
+   command, the image over XBLOB on the 1:1 GATT link, delta included.
+6. **The nRF52 cable in the app** (section 2.8): the Adafruit bootloader's
+   serial DFU, on Linux, Windows and Android; the `.uf2` drag-and-drop as
+   the desktop fallback.
+7. **The Devices page.** For a station behind on firmware, *Update* offers
+   what can reach it: "it fetches it itself" (ESP32 with a network), "from
+   this phone (Bluetooth)", "through <carrier> (LoRa)", "by cable"; with
+   blocks received, airtime spent and left in the hour, an expected end, and
+   resume. The target's own `t:result` (202, then 200 from the new firmware
+   or 500 "rolled back" from the old one, 11.8) closes it.
+8. **Bench first, then the roof** (section 3).
+
+---
+
+## 2. The protocol
+
+### 2.1 The receiver as it is today (`common/xprs_nrf52/update.cpp`)
+
+Documented exactly; every carrier and the phone must speak this to a target
+that has not been updated yet.
+
+**Flash map** (nRF52840, Adafruit bootloader): `APP 0x27000` (what runs),
+`STAGE 0x67000` (what arrives), `BACKUP 0xA7000` (what ran before the last
+install), each `0x40000` (256 KB); 24 KB free at `0xE7000`; LittleFS at
+`0xED000`; bootloader `0xF4000`, its settings page `0xFF000`. An image is at
+most 256 KB.
+
+**Open the session** — signed, through `xauth_check` (owner allow-list,
+300 s window, repeat detection; a packet carrying `via:` is dropped silently,
+`xprs_auth.c:215`):
+
+```
+t:command f:<owner> d:<target> ts:<now> cmd:update ver:<v> size:<bytes> sha:<64 hex> sig:<60>
+```
+
+Answers (`t:result f:<target> d:<owner> r:<id> code:…`, signed):
+
+| code | m: | meaning |
+|---|---|---|
+| 202 | `send <n> zfw chunks of 128, then zfwsig` | session open (or re-opened for the same `ver:`) |
+| 200 | `already running <v>` | nothing to do |
+| 400 | `need ver: size: sha:` | |
+| 403 | `no firmware key pinned` | no `fwkey` |
+| 413 | `<n> bytes does not fit a 262144 slot` | |
+| 403 / 408 / 429 / repeat | from `xauth_check` | not allowed / stale / busy / same command again |
+
+**The chunks** — unsigned, acted on only inside an open session:
+
+```
+t:command f:<owner> d:<target> cmd:zfw n:<index> m:<base85 of 128 bytes>
+```
+
+128 bytes per chunk (the last padded with `0xFF` to a word), base85 with the
+alphabet `0-9a-z A-Z .-+=^!/*?&<>()[]%$#@,;_`, big-endian 4-byte groups,
+160 characters. Index `n` from 0; a chunk already held is ignored. Each
+staging page is erased the first time a chunk needs it.
+
+```
+t:command f:<owner> d:<target> cmd:zfwsig m:<the 60-character approval>
+```
+
+```
+t:command f:<owner> d:<target> cmd:zfwq
+```
+
+`zfwq` is answered at most once every 3 s: `206 m:3,7,20-41` (missing
+indexes, as many as fit), `200 m:complete, send zfwsig`, or `202 m:complete,
+installing`. When every chunk and the approval are in, the receiver hashes
+STAGE, checks the approval with the pinned `fwkey`, answers `202 m:installing
+-- back in a minute, on probation` (or `500 m:image does not hash to sha:
+-- resend with zfwq`, which resets the session's blocks, or `403 m:approval
+does not verify for this image`), copies APP→BACKUP and STAGE→APP from RAM
+and resets.
+
+**Probation.** The new image is kept once it has run 120 s with a working
+radio (`GPREGRET2 = 0x50`); three boots without that and BACKUP goes back
+(`/xprs/rolledback` records it for `cmd:zdiag`). **Idle:** a session with no
+traffic for 30 min is dropped. **Fast lane:** over a 1:1 GATT link the same
+session is filled by XBLOB (`docs/ble5-gatt.md`), gated on the session's sha.
+
+### 2.2 The carrier
+
+**What the owner sends to the carrier** (an owner z-command; signed; 11.4 in
+full: direct bearer or Reticulum, allow-list, 300 s window):
+
+```
+t:command f:<owner> d:<carrier> ts:<now> cmd:zcarry to:<target> r:<id of the target's cmd:update> bearer:lora|ble src:folder|held sig:<60>
+```
+
+followed, on the same lane, by the target's own signed `cmd:update`
+(section 2.1), **verbatim**. `r:` names it by its section-5 identifier, so the
+carrier takes exactly that packet and no other. `src:folder`: the carrier
+fetches `<board>/<ver>` from the publisher folder it already follows for its
+own updates (`xprs_fwfetch`, the same approval key). `src:held`: the phone
+hands the image over first, by XBLOB on the link (section 2.7, the carrier
+as receiver, `START(sha)` naming the image the `cmd:update` names).
+
+**The carrier checks** before it puts a byte on the air: `cmd:zcarry` passes
+its own `xauth_check`; the held `cmd:update` verifies as signed by the same
+owner, is addressed to `to:`, is inside its 300 s window, and its derived id
+is `r:`; the image hashes to its `sha:` and is `size:` bytes; the approval
+verifies with the carrier's own pinned `fwkey` for the **target's** board
+and `ver:`. A carrier never sends an image it could not install itself by
+the same rule (11.8, "a station accepts an image, never a source").
+
+**It delivers the command now or never.** The carrier airs the target's
+`cmd:update` unchanged, without `via:`, as its own transmission, within the
+command's window, and does not park it (11.4: a command that changes
+something is never carried in 9.4's sense). The target verifies the owner's
+signature, the window and its own allow-list exactly as for a command from
+the owner's hand. This is delivery on the owner's signed instruction, not a
+relay of something heard, which is why it carries no `via:`. It opens no new
+door: the owner signed both packets, and anybody who recorded a command can
+already re-air it inside its five minutes.
+
+**Then the bytes.** On a target that answered 202:
+
+- a target that knows XBLOB-L (section 2.4) is sent XBLOB-L, delta when the
+  manifest allows (section 2.5);
+- otherwise `cmd:zfw` text chunks (section 2.1), carrying `f:<owner>`
+  exactly as `push_firmware_p1.py` does, then `cmd:zfwsig`, then `cmd:zfwq`
+  rounds until 200/202. The chunk packets are unsigned and gated by the
+  owner-opened session, as today.
+
+**Pacing.** Every frame goes through the bearer's airtime ledger
+(`xb_duty_t`, `common/xprs_bearer_lora`): the carrier spends at most **half**
+the hour's budget on a transfer, so its own beacons, mail and answers keep
+the other half. Never faster than the ledger; never a frame the ledger
+refuses. ERC 70-03: **869.40–869.65 MHz (g3) 10 %**, which is where XPRS LoRa
+sits (869.5 MHz, SF7, 125 kHz, CR 4/5); **868.0–868.6 MHz (g1) 1 %**. Other
+regions: the station's configured region's rules, unchanged.
+
+At SF7/125 kHz a 248-byte XBLOB-L frame is ~0.39 s on air: a 150 KB full
+image is ~640 blocks, ~250 s of airtime, ~45 min of clock at 10 % and ~85 min
+at half of it. The same image as `zfw` text is ~1,200 packets of ~0.33 s.
+These are physics, the reason for section 2.5.
+
+**Reports to the owner** (`t:result f:<carrier> d:<owner> r:<zcarry id>`,
+signed, on the lane the owner reached it on, never more than one a minute):
+
+| code | m: | |
+|---|---|---|
+| 202 | `fetching <board> <ver>` / `delivering to <target>` | accepted, working |
+| 206 | `<done>/<total> blocks, missing <n>, air <s>/<budget>s this hour, end ~<hh:mm>` | progress |
+| 200 | `<target> took <ver>: <its answer>` | the target answered 202 "installing"; its own 200/500 follows from the target |
+| 400 | `need to: r: bearer:` / `no cmd:update for r:` | |
+| 403 | `approval does not verify` / `not this owner's command` | |
+| 404 | `<board> <ver> not in the folder` | `src:folder` found nothing |
+| 408 | `the update command expired before it could be aired` | send a fresh pair |
+| 409 | `already carrying <ver> to <target>` | one transfer at a time |
+| 413 | `image too big for <target>` | |
+| 429 | `airtime: next block at <hh:mm>` | waiting for the ledger, not failed |
+| 502 | `<target> did not answer cmd:update` | not reached on that bearer |
+| 504 | `<target> stopped answering after <done>/<total>` | after 12 silent rounds |
+
+**Resume.** The carrier keeps the image and its sent/missing map in its
+storage until the target answers 202 "installing" or the owner sends
+`cmd:zcarry to:<target> stop:1`. After a carrier reboot it asks the target
+what is missing (`cmd:zfwq`, or XBLOB-L `NEED`) and goes on. The target keeps
+its session 30 min idle today; firmware with XBLOB-L keeps a LoRa session
+**6 hours** idle and stores its block bitmap in LittleFS every 64 blocks, so
+a target reboot resumes too.
+
+### 2.3 The XPRS LoRa transfer channel and its lease
+
+Transfers ride `xprs` LoRa mode (869.5 MHz, SF7, 125 kHz, CR 4/5, sync 0x12,
+preamble 8), never Meshtastic's or MeshCore's channels.
+
+**New firmware (target knows the lease):**
+
+```
+t:command f:<owner> d:<target> ts:<now> cmd:zchan lora:xprs until:<ts> sig:<60>
+```
+
+The target answers 200 on its current channel, switches live (no reboot,
+nothing written to its configuration), and returns to its configured mode at
+`until:` (at most 2 h ahead), or after **10 minutes without a transfer frame
+for its session**, or at any reboot — whichever comes first. A renewed
+`cmd:zchan` extends it. The carrier sends the `cmd:zchan` together with the
+`cmd:update` (the owner signs both), switches itself to `xprs` the same way,
+and goes back to its own configured mode when the transfer ends or stalls.
+While a carrier is on `xprs`, its Meshtastic bridge pauses; that is said in
+its `/api/status` and on its page.
+
+**A target too old for `cmd:zchan`.** The nRF52 firmware in the field
+(0.6.x) acts on exactly two signed commands, `cmd:update` and `cmd:zdiag`
+(`update.cpp`); its LoRa mode changes only from its serial console (`cfg set
+lora_mode`, which reboots). Such a target is updated **on the channel it is
+on**: the carrier moves to that channel (a P1-Pro since 2026-11-25 sits on
+Meshtastic's LongFast with XPRS wrapped inside, `mt_xprs_wrap`), sends `zfw`
+text at a quarter of the hour's budget, and the transfer takes most of a
+night. Where the board can be brought to a desk — the P1-Pro will be — its
+first new firmware goes on by cable (section 2.8) and every later update
+uses `xprs` with the lease. A station on `xprs` is never stranded: any XPRS
+station can switch to `xprs` and reach it.
+
+### 2.4 XBLOB-L: the binary lane on LoRa
+
+XBLOB (`common/xprs_blob`, `docs/ble5-gatt.md`) on a broadcast radio. LoRa
+frames carry bytes; a frame whose byte 0 is `0x42` is XBLOB, never XPRS text
+(`t:` = 0x74). Differences from the GATT lane:
+
+- **Addressing:** after the type byte, a 4-byte **session tag** = the first
+  4 bytes of the image's sha256 (the one the signed `cmd:update` named). A
+  receiver drops every frame whose tag is not its open session's; a carrier
+  drops `NEED`/`OK`/`FAIL` not for its transfer.
+- **Sizes:** at most 255 bytes a frame: header `0x42, type, tag[4]`
+  (+ `idx u16` on `BLOCK`), so **block size 240** as on GATT.
+- **No credit ACKs, no blast:** the carrier sends blocks at the ledger's pace;
+  the receiver sends `NEED` (bitmap) on `DONE`, and on its own after
+  **60 s** of silence; control frames are retried up to 12 rounds with
+  **20 s** spacing (not 750 ms).
+- **Manifest version 2:** `ver u8 = 2` adds `kind u8` (0 full, 1 delta),
+  `base_sha[8]` (first 8 bytes of the sha256 of the image the delta was made
+  against) and `payload_size u32` (bytes actually sent). `sha256` and `size`
+  stay the **output** image's, the ones the signed `cmd:update` names.
+
+Everything else — per-block 4-byte hash, `HASHES`, `READY`, `NEED` bitmap,
+`OK`, `FAIL` reasons, 12-round limit — is XBLOB as on GATT, one
+implementation shared by both lanes (`xprs_blob.c` gains a transport with a
+pacing callback and the tag).
+
+### 2.5 Delta and compression
+
+**Format: detools sequential patch, heatshrink-compressed** (detools' C
+library: streaming, no `malloc`, a few KB of RAM; heatshrink window 8,
+lookahead 4 → under 1 KB). Chosen over bsdiff (needs the whole new image in
+RAM) and in-place patches (no rollback copy left).
+
+**nRF52 target:** the patch is received into the **BACKUP** slot (its old
+contents are overwritten at install anyway, when APP is copied there), then
+applied with APP as the source and STAGE as the output, page by page through
+`nrf_flash`; STAGE's sha256 must equal the signed `sha:`, then the usual
+approval check and copier. The manifest's `base_sha` must equal the first
+8 bytes of the sha256 of the running image (APP, `running_image_size()`,
+hashed once at boot), else `FAIL reason=base` and the carrier sends the
+full image instead.
+
+**ESP32 target:** patch into a file in its storage, source = the running OTA
+partition, output = the other OTA partition through `esp_ota_write`.
+
+The publisher builds deltas only between published versions of the same
+board (`<board>/<from_ver>-<to_ver>.patch` beside the image); a carrier with
+no matching patch sends the full image. Full images may also be
+heatshrink-compressed (`kind 2`).
+
+### 2.6 ESP32 targets over LoRa
+
+ESP32 stations today update only by fetching their own image over a network.
+A tower station with only LoRa needs the receiver too: the same signed
+`cmd:update ver: size: sha:` opens a session that XBLOB-L fills straight into
+the inactive OTA partition (`esp_ota_begin/write/end`), the approval is
+checked as `xprs_ota` checks it, and the existing rollback (the ESP-IDF
+pending-verify state) does what probation does on the nRF52. No `zfw` text
+lane on ESP32: no old ESP32 firmware has a LoRa receiver to be compatible
+with.
+
+### 2.7 The phone as sender over Bluetooth
+
+On a 1:1 GATT link to a station in reach (11.4: an owner command arrives
+directly or over Reticulum, never relayed):
+
+1. the phone sends the signed `cmd:update` (and `cmd:zchan` is not needed);
+2. the target answers 202 and sends XBLOB `START(sha)`; the phone serves
+   `MANIFEST` (version 2 when it holds a delta for the target's running
+   version, which `fw:` on the target's announcement names), `HASHES`,
+   the blast with credits, `NEED` rounds, until `OK`;
+3. the approval rides the manifest (`sig[]`), as on the GATT lane today;
+4. on `FAIL`, or a target without XBLOB, the phone falls back to `zfw` text
+   frames on the same link.
+
+The same code makes the phone hand an image to a carrier (`src:held`), with
+the carrier as the receiver. The phone never relays an owner command for
+someone else's station: it signs and sends only its own.
+
+### 2.8 The nRF52 cable
+
+**Detection:** Adafruit (`0x239A`) and Seeed (`0x2886`) USB vendor IDs in
+the app's USB filter (`android/.../device_filter.xml`, `UsbSerial.kt`) and
+the Linux/Windows scan; the product IDs of each board, application and
+bootloader, are read at the bench and recorded in `docs/boards.json`.
+An nRF52 port is never probed with the ESP32 ROM protocol.
+
+**Flash:** a 1200-baud touch (open the application's CDC port at 1200 baud,
+close it) puts the board in its bootloader; the bootloader's CDC port
+(new product ID) speaks **Adafruit serial DFU** (the legacy Nordic
+`nrfutil` protocol over SLIP at 115200: start packet, init packet from the
+`.zip`'s `.dat`, then the image in packets, then validate/activate). The
+app verifies the publisher's approval for the image before it starts, as it
+does for ESP32. LittleFS (identity, configuration, probation note) is not
+touched: the callsign and keys survive, as the 2026-09-05 cable flash showed.
+
+**Fallback (desktop):** double-tap reset shows the UF2 drive; the page offers
+the `.uf2` to drag onto it.
+
+### 2.9 Failure, rollback, resume — the whole picture
+
+| what fails | who notices | what happens |
+|---|---|---|
+| a block is lost or corrupt | the target (per-block hash, missing bit) | it stays missing; `NEED`/`zfwq` asks again |
+| the whole image hashes wrong | the target | `500`, the session's blocks reset, the carrier resends |
+| the approval does not verify | target or carrier, before anything is aired | `403`, nothing installs |
+| the delta's base is not what runs | the target (`base_sha`) | `FAIL base`, the carrier sends the full image |
+| the carrier reboots | the carrier | resumes from storage: asks what is missing |
+| the target reboots mid-transfer | the target | XBLOB-L firmware resumes from its stored bitmap; older firmware starts the session again |
+| the link goes quiet | both | target: back to its configured channel after the lease; carrier: `504` to the owner after 12 rounds |
+| the new firmware does not come up | the target's next boots | after 3 boots without 120 s of working radio, BACKUP goes back; the old firmware airs `500 fw:<old> m:rolled back` |
+| airtime runs out | the carrier's ledger | `429` with the time of the next block; the transfer continues |
+
+---
+
+## 3. Tests, on the bench, before the roof
+
+Before any of these: a **full flash backup** of every board involved
+(`read_flash 0 <size>`, see the 2026-12-02 T-Deck loss), and the P1-Pro on
+the desk on USB with its console logged.
+
+1. **Cable:** the app flashes the P1-Pro and the T1000-E by serial DFU from
+   Linux and from Android; callsign, keys and owner survive; the `.uf2`
+   fallback on the desktop.
+2. **Bluetooth from the phone:** full image and delta; `cmd:zdiag` before
+   and after; the target's 200 from the new firmware.
+3. **LoRa through the T-Deck:** first the old-firmware path (`zfw` text on
+   the channel the P1-Pro is on), then, with the new firmware on it,
+   XBLOB-L on `xprs` with `cmd:zchan`, full and delta; the carrier's 206
+   progress and its airtime ledger staying under its share of the hour's
+   10 %.
+4. **Interrupted:** power-cycle the carrier mid-transfer (resume); take the
+   target out of range (lease returns it to its channel; carrier 504);
+   reboot the target mid-transfer (resume on XBLOB-L firmware).
+5. **Bad images:** a wrong sha (`500`), a wrong approval (`403`, nothing
+   written to APP), a delta against the wrong base (`FAIL base`, full image
+   follows), and an image that never proves itself (built with
+   `XFW_TEST_ROLLBACK`: three boots, BACKUP restored, `500 m:rolled back`).
+6. **Then the roof:** X3S7S8 back on its pole, updated through X3SEP2.
+
+---
+
+## 4. Open decision: more than one hop
+
+Today a target must be in **direct** reach of the carrier on the chosen
+bearer: the carrier airs the target's command itself, and our stations act
+on no command that arrived with `via:` (`xprs_auth.c:215`; the spec itself
+allows a relay hop, 11.4). Reaching a station only a
+third party's repeater hears needs a decision for the spec: whether a
+`cmd:update`, which is bound to one exact image by `sha:` and to five minutes
+by `ts:`, may be accepted although it arrived relayed. Direct reach first.
