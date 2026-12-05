@@ -13,11 +13,12 @@
  *
  *   THE BOOTLOADER WILL NOT SWAP AN APPLICATION FOR US. Adafruit's
  *   bootloader copies bank 1 to bank 0 only inside its own DFU session;
- *   at boot it checks bank 0 against its settings page (a CRC, when one
- *   is recorded) or, with the settings page erased, accepts any image
- *   whose vector table is plausible. So the copy is done here, from a
- *   routine that runs out of RAM (it erases the flash it would otherwise
- *   be executing from), and it ends by erasing the settings page.
+ *   at boot it starts bank 0 only when its settings page says the bank
+ *   is valid (and the CRC matches, when one is recorded); with the page
+ *   erased it stays in DFU. So the install is done here, from a routine
+ *   that runs out of RAM (it erases the flash it would otherwise be
+ *   executing from), and it ends by rewriting the settings page: bank 0
+ *   valid, no CRC, the new size.
  *
  *   THERE IS NO SECOND SLOT, SO WE MAKE ONE. The region above the
  *   application holds what runs, what is arriving, and a copy of what ran
@@ -163,7 +164,7 @@ static bool words_write(uint32_t addr, const uint32_t *src, uint32_t n)
 #define XFW_RAM __attribute__((section(".data.xfw_ram"), noinline, optimize("O1"), \
                                optimize("no-tree-loop-distribute-patterns")))
 static uint8_t *s_ipg;          /* the page being inflated, word-aligned (malloc) */
-static uint32_t s_idst = XFW_APP;   /* where it goes: APP, or BACKUP for the console 'Y' probe */
+static uint32_t s_idst = XFW_APP;   /* where it goes */
 static uint32_t s_isize;            /* the size it inflated to, for the bootloader settings */
 
 XFW_RAM static void xfw_ram_page(uint32_t pgno, uint32_t bytes)
@@ -904,44 +905,7 @@ void xfw_selftest(void)
     install_now((uint32_t)z, "selftest");
 }
 
-/* The console 'Y': the RAM inflater for real -- the same functions, the
- * same flash writes -- but into BACKUP instead of over APP, then compared
- * with what runs. BACKUP is smaller than the image, so the inflater stops
- * at its end; the pages before that are compared. Ends in a reset. */
-void xfw_inflate_probe(void)
-{
-    uint32_t len = running_image_size();
-    Serial.printf("probe: compressing %lu bytes into staging\n", (unsigned long)len);
-    Serial.flush(); delay(50);
-    sd_softdevice_disable();
-    s_sink_base = XFW_STAGE; s_sink_max = XFW_STAGE_MAX;
-    int32_t z = fwz_deflate((const uint8_t *)XFW_APP, len, XFW_PAGE, region_sink, NULL);
-    s_ipg = (uint8_t *)malloc(XFW_PAGE);
-    if (z <= 0 || !s_ipg) { Serial.println("probe: no stream"); Serial.flush(); delay(50); NVIC_SystemReset(); }
-    s_idst = XFW_BACKUP;
-    uint32_t used = 0, t0 = millis();
-    __disable_irq();
-    int32_t n = xfw_ram_inflate((const uint8_t *)XFW_STAGE, (uint32_t)z, XFW_BACKUP_MAX, &used);
-    __enable_irq();
-    s_idst = XFW_APP;
-    uint32_t cmp = len < XFW_BACKUP_MAX - 2 * XFW_PAGE ? len : XFW_BACKUP_MAX - 2 * XFW_PAGE;
-    const uint8_t *a = (const uint8_t *)XFW_APP, *b = (const uint8_t *)XFW_BACKUP;
-    uint32_t diff = cmp, ndiff = 0;
-    for (uint32_t i = 0; i < cmp; i++) if (a[i] != b[i]) { if (diff == cmp) diff = i; ndiff++; }
-    Serial.printf("probe: stream %ld, inflate returned %ld in %lu ms (irq off), compared %lu bytes: %s",
-                  (long)z, (long)n, (unsigned long)(millis() - t0), (unsigned long)cmp, ndiff ? "DIFFER" : "identical");
-    if (ndiff) {
-        Serial.printf(" -- %lu bytes differ, first at +%lu:", (unsigned long)ndiff, (unsigned long)diff);
-        for (uint32_t i = diff; i < diff + 16 && i < cmp; i++) Serial.printf(" %02x/%02x", a[i], b[i]);
-    }
-    Serial.println();
-    Serial.flush(); delay(200);
-    NVIC_SystemReset();
-}
-
-/* The console 'Q': erase the bootloader settings page, as every install
- * does, and reset into the same image -- does this bootloader still start
- * an application it holds no settings for? */
+/* The console 'S': what the bootloader holds about bank 0. */
 void xfw_settings_dump(void)
 {
     const uint32_t *w = (const uint32_t *)XFW_SETTINGS;
@@ -950,16 +914,13 @@ void xfw_settings_dump(void)
     Serial.printf("  (running image %lu bytes)\n", (unsigned long)running_image_size());
 }
 
-void xfw_settings_probe(void)
-{
-    Serial.println("probe: erasing the bootloader settings page and resetting");
-    Serial.flush(); delay(50);
-    sd_softdevice_disable();
-    page_erase(XFW_SETTINGS);
-    NVIC_SystemReset();
-}
-
 const char *xfw_version(void) { return XPRS_FW_VERSION; }
+bool xfw_probation(void) { return s_probation && !s_proved; }
+void xfw_progress(uint32_t *got, uint32_t *of)
+{
+    *got = s_ses.open ? s_ses.got : 0;
+    *of  = s_ses.open ? s_ses.nchunks : 0;
+}const char *xfw_version(void) { return XPRS_FW_VERSION; }
 bool xfw_probation(void) { return s_probation && !s_proved; }
 void xfw_progress(uint32_t *got, uint32_t *of)
 {

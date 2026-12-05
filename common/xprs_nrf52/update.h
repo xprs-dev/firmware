@@ -90,10 +90,6 @@ void xfw_tick(uint32_t now_ms, bool radio_up);
 /* The console self-test: exercise the whole flash path with the same
  * image as payload, then reboot into it on probation. Non-destructive. */
 void xfw_selftest(void);
-/* The console 'Y': the RAM inflater into BACKUP, compared with APP; resets. */
-void xfw_inflate_probe(void);
-/* The console 'Q': erase the bootloader settings page, reset. */
-void xfw_settings_probe(void);
 /* The console 'S': the bootloader settings page's first words. */
 void xfw_settings_dump(void);
 

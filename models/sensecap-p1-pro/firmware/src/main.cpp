@@ -1087,9 +1087,8 @@ static void console(int c)
     case 'i': air_identity(); break;             /* say who we are, now */
     case 'n': mesh_nodes(); break;               /* the Meshtastic nodes heard */
     case 'U': xfw_selftest(); break;             /* prove the flash path, non-destructively */
-    case 'Y': xfw_inflate_probe(); break;        /* the RAM inflater into BACKUP, compared */
-    case 'Q': xfw_settings_probe(); break;       /* bootloader settings erased: still boots? */
     case 'S': xfw_settings_dump(); break;        /* the bootloader settings page */
+    case 'R': Serial.flush(); NVIC_SystemReset(); break;   /* restart (a boot that has not proved itself) */
     case 'c': {                                  /* cfg set|get|list ... */
         char line[128]; int n = 0;
         for (uint32_t t0 = millis(); millis() - t0 < 10000 && n < (int)sizeof line - 1; ) {

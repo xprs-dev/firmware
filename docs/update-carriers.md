@@ -147,8 +147,9 @@ running image`). Then, with the SoftDevice off: it compresses the running
 image into BACKUP (its own deflate, fixed codes, ~0.78) and inflates that
 back to check it — if either fails it resets into the same image, nothing
 erased; writes the probation note; and from RAM inflates STAGE over APP a
-page at a time (should that fail half way, BACKUP instead), erases the
-bootloader settings page and resets.
+page at a time (should that fail half way, BACKUP instead), rewrites the
+bootloader settings page (bank 0 valid, CRC 0 = not checked, the new size;
+erased, the P1-Pro's Adafruit bootloader stays in DFU) and resets.
 
 **Probation.** The new image is kept once it has run 120 s with a working
 radio (`GPREGRET2 = 0x50`); three boots without that and BACKUP is
@@ -156,7 +157,8 @@ inflated back, after the same whole-stream check (`/xprs/rolledback`
 records it for `cmd:zdiag`; a BACKUP that does not check leaves the image
 as it is). The console `U` runs the whole install with the running image
 as the payload, compressed by the station itself: a non-destructive test
-of the path. **Idle:** a session with no
+of the path. `S` prints the bootloader settings, `R` restarts (a boot that
+has not proved itself: three of them test the rollback). **Idle:** a session with no
 traffic for 30 min is dropped. **Fast lane:** over a 1:1 GATT link the same
 session is filled by XBLOB (`docs/ble5-gatt.md`), gated on the session's sha.
 
