@@ -206,6 +206,9 @@ XFW_RAM static void xfw_installer(uint32_t src_a, uint32_t len_a, uint32_t src_b
         if (len == 0) continue;
         uint32_t used = 0;
         int32_t n = xfw_ram_inflate((const uint8_t *)src, len, XFW_APP_MAX, &used);
+        /* What happened, for the next boot to say: GPREGRET2 survives the
+         * reset (0x80 | pass << 1 | inflated). */
+        *(volatile uint32_t *)0x40000520 = 0x80u | ((uint32_t)pass << 1) | (n > 0 ? 1u : 0u);
         if (n <= 0) continue;
         if ((uint32_t)n & (XFW_PAGE - 1)) xfw_ram_page((uint32_t)n / XFW_PAGE, (uint32_t)n & (XFW_PAGE - 1));
         break;
@@ -318,6 +321,8 @@ void xfw_init(const xfw_cfg_t *cfg, uint32_t boot_epoch)
     char ver[24] = "";
     if (!probation_read(&since, ver, &backup_len)) return;
 
+    if (NRF_POWER->GPREGRET2 & 0x80)
+        Serial.printf("update: the installer said 0x%02lx\n", (unsigned long)NRF_POWER->GPREGRET2);
     bool proved = (NRF_POWER->GPREGRET2 & GPREGRET2_PROVED) != 0;
     NRF_POWER->GPREGRET2 = 0;
     if (proved) {
@@ -911,6 +916,18 @@ void xfw_inflate_probe(void)
     }
     Serial.println();
     Serial.flush(); delay(200);
+    NVIC_SystemReset();
+}
+
+/* The console 'Q': erase the bootloader settings page, as every install
+ * does, and reset into the same image -- does this bootloader still start
+ * an application it holds no settings for? */
+void xfw_settings_probe(void)
+{
+    Serial.println("probe: erasing the bootloader settings page and resetting");
+    Serial.flush(); delay(50);
+    sd_softdevice_disable();
+    page_erase(XFW_SETTINGS);
     NVIC_SystemReset();
 }
 

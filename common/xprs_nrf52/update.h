@@ -92,6 +92,8 @@ void xfw_tick(uint32_t now_ms, bool radio_up);
 void xfw_selftest(void);
 /* The console 'Y': the RAM inflater into BACKUP, compared with APP; resets. */
 void xfw_inflate_probe(void);
+/* The console 'Q': erase the bootloader settings page, reset. */
+void xfw_settings_probe(void);
 
 const char *xfw_version(void);
 bool        xfw_probation(void);

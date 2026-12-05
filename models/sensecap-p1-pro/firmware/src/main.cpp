@@ -1088,6 +1088,7 @@ static void console(int c)
     case 'n': mesh_nodes(); break;               /* the Meshtastic nodes heard */
     case 'U': xfw_selftest(); break;             /* prove the flash path, non-destructively */
     case 'Y': xfw_inflate_probe(); break;        /* the RAM inflater into BACKUP, compared */
+    case 'Q': xfw_settings_probe(); break;       /* bootloader settings erased: still boots? */
     case 'c': {                                  /* cfg set|get|list ... */
         char line[128]; int n = 0;
         for (uint32_t t0 = millis(); millis() - t0 < 10000 && n < (int)sizeof line - 1; ) {
