@@ -4,5 +4,12 @@
   "description": "detools sequential patch apply + heatshrink decoder, vendored (BSD-2-Clause); XPRS config: no file I/O, no LZMA/CRLE",
   "frameworks": "*",
   "platforms": "*",
-  "build": { "flags": "-Wno-unused-parameter -Wno-sign-compare" }
+  "build": {
+    "flags": "-Wno-unused-parameter -Wno-sign-compare",
+    "srcFilter": [
+      "-<*>",
+      "+<detools.c>",
+      "+<heatshrink_decoder.c>"
+    ]
+  }
 }
