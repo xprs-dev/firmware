@@ -1,6 +1,6 @@
 {
   "name": "XPRS Any ESP32 board",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "new_install_prompt_erase": true,
   "builds": [
     {
