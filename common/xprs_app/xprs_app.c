@@ -1778,6 +1778,7 @@ static volatile bool s_keyres_repeat;
 static char     s_keyres_old[12];
 static char     s_keyres_id[8];
 
+#if CONFIG_XPRS_LORA
 /* ── A carrier: firmware for another station, delivered for its owner ─────
  *
  * docs/update-carriers.md 2.2, XPRS.md 11.8. The owner signs the TARGET's
@@ -2183,6 +2184,15 @@ static int carry_status_json(char *out, size_t cap)
                     (unsigned long)t, (unsigned long)(air / 1000),
                     (unsigned long)(share == 0xFFFFFFFFu ? 0 : share / 1000), s_carry->final_code, m);
 }
+#else
+/* No LoRa radio on this board: nothing to carry over, and none of the
+ * carrier's code in an image that is near its slot's end. */
+static void carry_on_wire(const xprs_t *sp, const char *wire, int len, const char *bearer)
+{ (void)sp; (void)wire; (void)len; (void)bearer; }
+static void carry_resume(void) { }
+static void carry_poll(void) { }
+static int carry_status_json(char *out, size_t cap) { return snprintf(out, cap, "\"carry\":null"); }
+#endif /* CONFIG_XPRS_LORA */
 
 /* A cmd:update waiting for the task that may afford to verify it. */
 static struct {
@@ -9930,7 +9940,9 @@ static void idx_task(void *arg)
     esp_task_wdt_add(NULL);   /* a wedged storage task becomes a logged reboot */
     /* A carrier's working memory (LoRa boards only), and a firmware being
      * carried to another station when we restarted. */
+#if CONFIG_XPRS_LORA
     if (s_board->lora && !s_cio) s_cio = xprs_big_calloc(1, sizeof *s_cio);
+#endif
     if (!s_idx_none) carry_resume();
 
     uint32_t last_announce_s = 0;
