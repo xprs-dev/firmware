@@ -153,7 +153,17 @@ firmware:
   env: p1pro
   version: 0.1.0
   artifact: models/sensecap-p1-pro/prebuilt/firmware.uf2
-  flash_port: uf2
+  flash_port: nrf52-dfu
+  usb:
+    # Seeed XIAO nRF52840 (Plus), Adafruit nRF52 bootloader. The app's cable
+    # flasher matches the vendor; the product id says which side it is on
+    # (docs/update-carriers.md 2.8). Read on the bench by the device's
+    # /dev/serial/by-id name (usb-Seeed_Studio_XIAO_nRF52840_...); to be
+    # confirmed with lsusb when the P1-Pro is on the desk.
+    vid: 0x2886
+    pid_app: 0x8045
+    pid_bootloader: 0x0045
+    vids_also: [0x239A]   # Adafruit's, on a board that kept the stock bootloader
   flashing: >-
     UF2 over USB-C. The XIAO nRF52840 carries an Adafruit-style bootloader
     that mounts as a mass-storage volume on a double reset-tap; an image is

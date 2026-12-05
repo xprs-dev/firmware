@@ -121,7 +121,14 @@ firmware:
   env: t1000e
   version: 0.1.0
   artifact: models/sensecap-t1000e/prebuilt/firmware.uf2
-  flash_port: uf2
+  flash_port: nrf52-dfu
+  usb:
+    # Seeed SenseCAP T1000-E, Adafruit-style nRF52 bootloader. Product ids
+    # still to be read on the bench (lsusb) and written here.
+    vid: 0x2886
+    pid_app: null
+    pid_bootloader: null
+    vids_also: [0x239A]
   flashing: >-
     Serial DFU from the app port (pio run -t upload --upload-port <port>; the
     1200-baud touch drops it into the bootloader), or UF2 onto the

@@ -402,6 +402,19 @@ carries no approval for <board> <version> yet"); a carrier with
 `models/<board>/prebuilt/firmware.zip` beside the board's `manifest.json`
 (`FlashCatalog`), with `flash_port: nrf52-dfu` in `docs/boards.json`.
 
+**Done in the firmware tree (2026-12-05):** `tools/scripts/publish_folder.py`
+writes `approval`, and `zip`/`uf2` when the release built them
+(`collect_prebuilt.py` makes `firmware.bin`, `.hex`, `.uf2`, `.zip` and a
+`manifest.json` for the nRF52 boards); `board.yml` says `flash_port:
+nrf52-dfu` with `usb: {vid, pid_app, pid_bootloader, vids_also}`, copied
+into `docs/boards.json` as plain integers (0x2886 = 10374, 0x239A = 9114).
+The P1-Pro's product ids (app 0x8045, bootloader 0x0045) are the XIAO
+nRF52840's and are to be confirmed with `lsusb` when it is on the desk; the
+T1000-E's are still `null`. The first release with the nRF52 boards in it
+fills the folder; until then `docs/firmware.json` has no nRF52 member. The
+receiver still takes a full image over GATT with a version-1 manifest,
+byte for byte as before.
+
 **The order on the carrier's lane** (core `XfwCarry`): the signed
 `cmd:zcarry` first, then the target's signed `cmd:update` verbatim (the
 packet whose identifier is `r:`), then — only when the owner says the target

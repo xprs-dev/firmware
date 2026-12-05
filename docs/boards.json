@@ -1129,7 +1129,15 @@
       "env": "p1pro",
       "version": "0.1.0",
       "artifact": "models/sensecap-p1-pro/prebuilt/firmware.uf2",
-      "flash_port": "uf2",
+      "flash_port": "nrf52-dfu",
+      "usb": {
+        "vid": 10374,
+        "pid_app": 32837,
+        "pid_bootloader": 69,
+        "vids_also": [
+          9114
+        ]
+      },
       "flashing": "UF2 over USB-C. The XIAO nRF52840 carries an Adafruit-style bootloader that mounts as a mass-storage volume on a double reset-tap; an image is copied onto it. No esptool, no serial protocol, nothing this tree's tools/ scripts know how to do.",
       "project_url": "https://github.com/xprs-dev/firmware/tree/main/models/sensecap-p1-pro/firmware",
       "artifact_url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/sensecap-p1-pro/prebuilt/firmware.uf2",
@@ -1319,7 +1327,15 @@
       "env": "t1000e",
       "version": "0.1.0",
       "artifact": "models/sensecap-t1000e/prebuilt/firmware.uf2",
-      "flash_port": "uf2",
+      "flash_port": "nrf52-dfu",
+      "usb": {
+        "vid": 10374,
+        "pid_app": null,
+        "pid_bootloader": null,
+        "vids_also": [
+          9114
+        ]
+      },
       "flashing": "Serial DFU from the app port (pio run -t upload --upload-port <port>; the 1200-baud touch drops it into the bootloader), or UF2 onto the T1000-E-BOOT volume. The UF2 must be made from the binary at 0x27000: the core's uf2conv.py misplaces an image converted from its hex.",
       "project_url": "https://github.com/xprs-dev/firmware/tree/main/models/sensecap-t1000e/firmware",
       "artifact_url": "https://raw.githubusercontent.com/xprs-dev/firmware/main/models/sensecap-t1000e/prebuilt/firmware.uf2",

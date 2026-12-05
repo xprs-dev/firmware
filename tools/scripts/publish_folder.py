@@ -184,9 +184,15 @@ def main(argv):
         # docs/update-carriers.md 2.2) and checks before it sends a byte.
         approval = subprocess.run([xsign, priv, f"xprsfw1 {bid} {version} {size} {sha}"],
                                   capture_output=True, text=True, check=True).stdout.strip()
-        members.append({"board": bid, "version": version, "name": name,
-                        "sha256": sha, "size": size, "approval": approval,
-                        "url": f"{RAW_URL}/models/{bid}/{sub}/firmware.bin"})
+        m = {"board": bid, "version": version, "name": name,
+             "sha256": sha, "size": size, "approval": approval,
+             "url": f"{RAW_URL}/models/{bid}/{sub}/firmware.bin"}
+        # The nRF52 cable: the Adafruit serial-DFU package and the .uf2
+        # fallback (docs/update-carriers.md 2.8.1).
+        for key, fname in (("zip", "firmware.zip"), ("uf2", "firmware.uf2")):
+            if os.path.isfile(os.path.join(pre, fname)):
+                m[key] = f"{RAW_URL}/models/{bid}/{sub}/{fname}"
+        members.append(m)
     if not members:
         sys.exit(f"publish_folder: no board has an image in models/*/{sub}")
 
