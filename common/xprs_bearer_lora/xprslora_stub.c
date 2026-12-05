@@ -108,6 +108,10 @@ void xprslora_set_rx_cb(xprslora_rx_cb_t cb)
 {
 }
 
+/* No radio: no XBLOB-L either (docs/update-carriers.md). */
+void xprslora_set_blob_cb(xprslora_blob_cb_t cb) { (void)cb; }
+int  xprslora_send_blob(const uint8_t *frame, int len) { (void)frame; (void)len; return -1; }
+
 bool xprslora_send(const char *wire, int len)
 {
     return false;

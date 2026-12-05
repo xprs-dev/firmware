@@ -687,6 +687,7 @@ static void mesh_begin(void)
         .utc_now = mt_utc, .tz_offset = NULL, .nick_of = NULL, .log = mt_log,
         .keys_load = mt_keys_load, .keys_save = mt_keys_save,
         .vnodes_load = mt_vnodes_load, .vnodes_save = mt_vnodes_save,
+        .self_pos = NULL,       /* GCC 7's C++ wants every field in order */
         .ctx = NULL,
     };
     mt_mesh_init(&s_mesh, &ops, &cfg, nst_call(), xcfg_get("name", ""));

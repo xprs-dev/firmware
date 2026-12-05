@@ -113,7 +113,10 @@ static struct {
 #define LEASE_MAX_S      (2u * 3600u)
 #define LEASE_IDLE_MS    (10u * 60u * 1000u)
 static uint8_t  s_backup_erased[(XFW_SLOT / XFW_PAGE + 7) / 8];
-static xblob_t  s_lblob;                 /* the image on XPRS LoRa */
+static xblob_t *s_lb;                    /* the image on XPRS LoRa: claimed at the first
+                                          * LoRa session (6 KB), never on a board that
+                                          * wired no LoRa lane (the T1000-E's RAM is full) */
+#define s_lblob (*s_lb)
 static bool     s_lblob_on, s_lblob_due, s_base_checked;
 static uint32_t s_lblob_last_ms;
 static uint8_t  s_run_sha8[8];
@@ -567,7 +570,7 @@ static int backup_write(uint32_t off, const uint8_t *src, int len)
 
 /* detools from APP (memory-mapped) to STAGE, a page at a time. */
 static uint32_t s_from_pos, s_out_off, s_page_fill;
-static uint32_t s_pagebuf[XFW_PAGE / 4];
+static uint32_t *s_pagebuf;               /* one page, only while a patch applies */
 static int dt_from_read(void *a, uint8_t *buf, size_t size)
 {
     (void)a;
@@ -615,6 +618,11 @@ static int dt_to_write(void *a, const uint8_t *buf, size_t size)
 static void apply_delta(void)
 {
     struct detools_apply_patch_t ap;
+    s_pagebuf = (uint32_t *)malloc(XFW_PAGE);
+    if (!s_pagebuf) {
+        answer(s_ses.bearer, s_ses.from, s_ses.id, 500, "image does not hash to sha: -- no memory to apply the patch");
+        return;
+    }
     xfw_blob_reset();                    /* STAGE pages erased afresh */
     s_from_pos = s_out_off = s_page_fill = 0;
     uint32_t psize = s_lblob.psize;
@@ -626,6 +634,8 @@ static void apply_delta(void)
     }
     if (r >= 0) r = detools_apply_patch_finalize(&ap);
     if (r >= 0 && !out_flush()) r = -1;
+    free(s_pagebuf);
+    s_pagebuf = NULL;
     if (r < 0 || s_out_off != s_ses.size) {
         Serial.printf("update: the patch did not apply (%d, %lu of %lu bytes)\n", r,
                       (unsigned long)s_out_off, (unsigned long)s_ses.size);
@@ -660,6 +670,10 @@ static const xblob_ops_t k_lb_ops = { NULL, lb_send, NULL, lb_write, lb_done };
 
 static void lblob_begin(void)
 {
+    if (!s_lb && !(s_lb = (xblob_t *)calloc(1, sizeof *s_lb))) {
+        Serial.println("xblob-l: no memory -- the cmd:zfw text lane remains");
+        return;
+    }
     xfw_blob_reset();
     memset(s_backup_erased, 0, sizeof s_backup_erased);
     s_base_checked = false;
