@@ -56,8 +56,10 @@ and asks nobody for anything:
   secret `XPRS_PUBLISHER_NSEC` (through `tools/xsign.c`, the station's own
   signer, and refused unless it is the key `common/xprs_ota/fw_publisher.h`
   pins), and the images, `docs/firmware.json`, the catalogue and the page
-  are committed to `main` and attached to a GitHub release. A version with
-  a `-beta.N` suffix is the beta channel; without, stable. The same chain
+  are committed to `main` and attached to a GitHub release. The numbering is
+  the apps': `x.y.0` is stable, `x.y.1` and up are betas (since 0.7.1;
+  before, betas carried a `-beta.N` suffix). A stable release is published
+  on both channels, so a station following beta gets it too. The same chain
   runs on a bench as `tools/build-published.sh`.
 - **Every app** (`FirmwareMirrorService`, on by default, six-hourly) reads
   that document, believes only what verifies against the publisher's key,

@@ -24,9 +24,9 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 ALL="tdeck tdongle-s3 m5stack-core heltec-v3 epaper-1in54 esp32c3-mini generic"
 # CHANNEL=stable (default) publishes into models/<b>/prebuilt and the page;
-# CHANNEL=beta into models/<b>/prebuilt-beta, for the folder only. A beta
-# build carries a -beta.N version (version.txt), which a station on the
-# stable channel never sees and one on beta prefers over its release
+# CHANNEL=beta into models/<b>/prebuilt-beta, for the folder only. The
+# numbering is the apps': x.y.0 is stable, x.y.1 and up are betas
+# (version.txt); a station on the stable channel never sees a beta
 # (docs/plan-firmware-folders.md).
 CHANNEL="${CHANNEL:-stable}"
 OUT_DIR="prebuilt"; [ "$CHANNEL" = beta ] && OUT_DIR="prebuilt-beta"
