@@ -249,7 +249,7 @@ by the dongle with a handful of callbacks.
 
 | ask | answer |
 |---|---|
-| `cmd:zdiag` | one frame: `fw: uptime: peers: zr:<reset> zm:<free/largest/min KB> zh:<up/required> zn:<rx/tx/cancel/drop> zs:<done/issued/fail> zp:<slot/state> [zc:<task>]` |
+| `cmd:zdiag` | one frame: `fw: uptime: peers: zr:<reset> zm:<free/largest/min KB> zh:<up/required> zn:<rx/tx/cancel/drop> zs:<done/issued/fail> zp:<slot/state> zb:<board id> [zc:<task>]` (zb: is the id the firmware folder and approvals use, `heltec-v3`; an nRF52 station answers `fw: uptime: zb: boots: probation: stage:`) |
 | `cmd:zcore` | the coredump summary: `zc:<reason>,<task>,<pc>` and the backtrace PCs in `m:` over one or two frames -- `tools/xprs_bt.sh <board> <ver> <pcs>` resolves them against the ELF the push kept |
 | `cmd:zlog` | the log, paged like `cmd:history` (25.2.1): `202`, then one line per frame as `code:206 m:`, newest first, then `200` (dry) or `206` (more: ask again with `until:` at the oldest stamp). `since:`/`until:` bound the window, `zq:<word>` filters, `zl:last` reads the words that survived the last crash |
 | `cmd:zcaps` | `zd:` items: the commands answered, `store=limit`, `store=clear`, `api=1` |

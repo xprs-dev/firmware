@@ -12678,6 +12678,7 @@ void xapp_run(const xapp_board_t *board)
         /* Diagnostics over the air, behind the same gate as the updater. */
         static xdiag_cfg_t dc;
         dc.callsign = s_call;
+        dc.board = s_board->board_id;
         dc.sign = sign_wire;
         dc.air = idx_air;
         dc.stats = app_stats;

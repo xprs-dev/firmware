@@ -850,7 +850,7 @@ static void answer_zdiag(const char *from, const char *bearer, const char *id)
     xh_masks(&up, &req);
     char ut[12];
     uptime_word(ut, sizeof ut);
-    char f[200];
+    char f[232];
     int n = snprintf(f, sizeof f,
         "fw:%s uptime:%s peers:%lu zr:%s zm:%u/%u/%u zh:%x/%x "
         "zn:%lu/%lu/%lu/%lu zs:%lu/%lu/%lu zp:%s/%d",
@@ -862,6 +862,8 @@ static void answer_zdiag(const char *from, const char *bearer, const char *id)
         (unsigned long)s[0], (unsigned long)s[1], (unsigned long)s[2], (unsigned long)s[3],
         (unsigned long)s[5], (unsigned long)s[4], (unsigned long)s[6],
         run ? run->label : "?", (int)st);
+    if (s_cfg.board && s_cfg.board[0] && n > 0 && n < (int)sizeof f)
+        n += snprintf(f + n, sizeof f - n, " zb:%s", s_cfg.board);
     if (s_core_valid && n > 0 && n < (int)sizeof f)
         snprintf(f + n, sizeof f - n, " zc:%s", s_core_task);
     air_result(from, bearer, id, 200, f, NULL);

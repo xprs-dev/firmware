@@ -56,6 +56,10 @@ extern "C" {
 
 typedef struct {
     const char *callsign;                                   /* borrowed */
+    /** The board's id as its firmware folder and approvals name it
+     *  ("heltec-v3"): said as zb: in the zdiag answer, so the owner's phone
+     *  picks the right image without asking. NULL leaves it out. */
+    const char *board;
     /** Sign a wire in place (xprsid_sign wrapper); returns the new length. */
     int  (*sign)(char *wire, int len, int cap);
     /** Air one wire on the named bearer: "espnow" "lora" "ble" "lan". */

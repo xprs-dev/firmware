@@ -256,10 +256,13 @@ void xfw_init(const xfw_cfg_t *cfg, uint32_t boot_epoch)
 
 /* ── Answers ─────────────────────────────────────────────────────────── */
 
-static void answer(xb_t *b, const char *to, const char *id, int code, const char *m)
+/* A result with fields of its own ([fields], "k:v k:v", before m:), as the
+ * ESP32's xprs_diag answers cmd:zdiag. */
+static void answer_f(xb_t *b, const char *to, const char *id, int code, const char *fields, const char *m)
 {
     char w[XPRS_MAX_WIRE + 1];
     int n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d", s_cfg.call, to, id, code);
+    if (fields && fields[0]) n += snprintf(w + n, sizeof w - n - 70, " %s", fields);
     if (m && m[0]) n += snprintf(w + n, sizeof w - n - 70, " m:%s", m);
     if (n > XPRS_MAX_WIRE - 66) n = XPRS_MAX_WIRE - 66;
     w[n] = 0;
@@ -267,6 +270,11 @@ static void answer(xb_t *b, const char *to, const char *id, int code, const char
     Serial.printf("update: -> %s\n", w);
     if (s_reply) s_reply(w, n);   /* over the 1:1 link */
     else         xb_send(b, w, n);
+}
+
+static void answer(xb_t *b, const char *to, const char *id, int code, const char *m)
+{
+    answer_f(b, to, id, code, NULL, m);
 }
 
 /* ── The session ─────────────────────────────────────────────────────── */
@@ -466,8 +474,11 @@ static int cmd_zdiag(char *m, int mcap)
 {
     uint32_t rx = 0, tx = 0, can = 0;
     (void)rx; (void)tx; (void)can;
-    snprintf(m, mcap, "fw:%s uptime:%lus boots:%lu probation:%d%s%s stage:%lu/%lu",
-             XPRS_FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)s_boot,
+    /* Fields, as the ESP32 says them (xprs_diag answer_zdiag): fw: and
+     * uptime: for the owner's page, zb: the board id the firmware folder
+     * and the approvals use, so the phone picks the image itself. */
+    snprintf(m, mcap, "fw:%s uptime:%lus zb:%s boots:%lu probation:%d%s%s stage:%lu/%lu",
+             XPRS_FW_VERSION, (unsigned long)(millis() / 1000), s_cfg.board, (unsigned long)s_boot,
              (int)s_probation, s_rolled_back[0] ? " rolledback:" : "", s_rolled_back,
              (unsigned long)s_ses.got, (unsigned long)s_ses.nchunks);
     return 200;
@@ -768,7 +779,9 @@ bool xfw_handle(xb_t *b, const xprs_t *p)
              : strcmp(cmd, "zchan") == 0  ? cmd_zchan(p, m, sizeof m)
                                            : cmd_zdiag(m, sizeof m);
     xauth_remember(id, code);
-    answer(b, from, id, code, m);
+    /* zdiag's words are fields; the others' a message. */
+    if (strcmp(cmd, "zdiag") == 0) answer_f(b, from, id, code, m, NULL);
+    else                           answer(b, from, id, code, m);
     return true;
 }
 
