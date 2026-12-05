@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board: [tdeck, tdongle-s3, m5stack-core, heltec-v3, epaper-1in54, esp32c3-mini, generic]
+        board: [tdeck, tdongle-s3, m5stack-core, heltec-v3, epaper-1in54, esp32c3-mini, generic, sensecap-p1-pro, sensecap-t1000e]
     steps:
       - uses: actions/checkout@v4
       - name: The version and the channel
@@ -72,7 +72,8 @@ jobs:
           PROJ=$(python3 -c "import yaml;print(yaml.safe_load(open('models/${{ matrix.board }}/board.yml'))['firmware']['project'])")
           ENV=$(python3 -c "import yaml;print(yaml.safe_load(open('models/${{ matrix.board }}/board.yml'))['firmware']['env'])")
           echo "${{ steps.ver.outputs.version }}" > "$PROJ/version.txt"
-          cp "$PROJ/src/wifi_secrets.h.example" "$PROJ/src/wifi_secrets.h"
+          # The nRF52 boards have no WiFi and no secrets file to stand in.
+          [ -f "$PROJ/src/wifi_secrets.h.example" ] && cp "$PROJ/src/wifi_secrets.h.example" "$PROJ/src/wifi_secrets.h"
           [ -f "$PROJ/src/fw_secrets.h.example" ] && cp "$PROJ/src/fw_secrets.h.example" "$PROJ/src/fw_secrets.h"
           echo "proj=$PROJ" >> "$GITHUB_OUTPUT"
           echo "env=$ENV" >> "$GITHUB_OUTPUT"
@@ -121,7 +122,7 @@ jobs:
           # carries both.
           cp mainrepo/docs/firmware.json docs/firmware.json 2>/dev/null || true
           built=""; missing=""
-          for b in tdeck tdongle-s3 m5stack-core heltec-v3 epaper-1in54 esp32c3-mini generic; do
+          for b in tdeck tdongle-s3 m5stack-core heltec-v3 epaper-1in54 esp32c3-mini generic sensecap-p1-pro sensecap-t1000e; do
             if [ -f "built/image-$b/firmware.bin" ]; then
               rm -rf "models/$b/${{ steps.ver.outputs.out }}"
               mkdir -p "models/$b/${{ steps.ver.outputs.out }}"

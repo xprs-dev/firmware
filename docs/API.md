@@ -367,6 +367,28 @@ curl http://192.168.5.1/api/aprs/status
 
 ---
 
+#### `carry` in `GET /api/status` (a firmware carried for another station)
+
+`null`, or what this station is delivering for its owner
+(docs/update-carriers.md 2.2):
+
+```json
+"carry": {"to": "X3S7S8", "ver": "0.7.0-beta.2", "phase": "blob",
+          "done": 312, "of": 640, "air_s": 120, "share_s": 180,
+          "code": 0, "m": ""}
+```
+
+`phase`: `fetch` (getting the image from the publisher's folder), `chan`
+(moving the target to XPRS LoRa), `offer` (its `cmd:update` aired), `lane`
+(waiting for its START), `text`/`query` (`cmd:zfw` chunks, `cmd:zfwq`), `blob`
+(XBLOB-L blocks), `done`, `failed`. `done`/`of` count chunks or blocks;
+`air_s`/`share_s` are this transfer's airtime in the rolling hour and its
+share of the hour's budget (half on XPRS LoRa, a quarter on someone else's
+channel). `code`/`m` are the final report once it ended. The owner is told
+the same with `t:result` (202 accepted, 206 progress at most once a minute,
+429 waiting for airtime, 200 the target took it, 4xx/5xx why not).
+
+
 ## OTA Firmware Update (KV4P only)
 
 Over-the-air firmware updates via HTTP. The device uses a dual OTA partition scheme (A/B) — new firmware is written to the inactive slot, validated, then the device reboots into it.

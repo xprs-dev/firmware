@@ -4,6 +4,7 @@
 #include "xprs.h"
 #include "xprsid.h"
 #include "xprssig.h"
+#include "xprs_folder.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,16 @@ static const xfw_cfg_t cfg = {
 };
 
 static char pub_call[12];
+
+/* An errand's sink (a carrier keeping another station's image). */
+static int err_begun, err_failed; static char err_board[24], err_version[24], err_why[64];
+static bool eb(const char *b, const char *v, size_t size, const uint8_t sha[32])
+{ (void)size; (void)sha; err_begun++; snprintf(err_board, sizeof err_board, "%s", b); snprintf(err_version, sizeof err_version, "%s", v); return true; }
+static bool ew(const uint8_t *d, size_t n) { (void)d; (void)n; return true; }
+static bool ef(void) { return true; }
+static void ea(void) { }
+static void efl(const char *why) { err_failed++; snprintf(err_why, sizeof err_why, "%s", why); }
+static const xfw_errand_sink_t errand_sink = { eb, ew, ef, ea, efl };
 
 /* A signed description from the publisher. */
 static int describe(char *w, int cap, const char *name, const char *tag, uint32_t size, const uint8_t *priv)
@@ -134,6 +145,33 @@ int main(void)
     /* Switched off: the publisher is not even asked. */
     enabled = false; now_s += 7 * 3600; xfw_poll();
     CHECK(sent_n == 3, "off means silent");
+
+    /* An errand for another station (a carrier, update-carriers.md 2.2):
+     * fwauto off does not stop it; another board's description is taken
+     * when its digest is the errand's, and the bytes go to the errand's
+     * sink, not to this station's slot. */
+    {
+        uint8_t want[32];
+        CHECK(xfolder_ref_sha("89i_2HJJGSRWehTokBmEik9XcylQJfidwoA3FlKEtYY", 43, want), "ref -> sha");
+        int before = sink_begun;
+        CHECK(xfw_errand(want, &errand_sink), "errand accepted");
+        CHECK(!xfw_errand(want, &errand_sink), "one errand at a time");
+        now_s += 1; xfw_poll();
+        CHECK(sent_n == 4 && strstr(sent_wire, "cmd:history kind:file"), "the folder is asked at once: %s", sent_wire);
+        n = describe(w, sizeof w, "tdongle-s3-0.9.0.bin", "stable", 1000, station_key); feed(w, n);
+        CHECK(sent_n == 4, "a stranger's description of that digest is not taken");
+        n = describe(w, sizeof w, "sensecap-p1-pro-0.7.0.bin", "beta", 150000, publisher_priv); feed(w, n);
+        CHECK(sent_n == 5 && strstr(sent_wire, "cmd:file file:89i_2HJJGSRWehTokBmEik9XcylQJfidwoA3FlKEtYY.bin"),
+              "the errand's image is asked for: %s", sent_wire);
+        CHECK(xprs_parse(sent_wire, (int)strlen(sent_wire), &ask), "parse"); xprs_id(&ask, id);
+        n = snprintf(w, sizeof w, "t:result f:X3ARC1 d:X3SEP2 ts:2026-10-25_13:00:01 r:%s code:202", id); feed(w, n);
+        CHECK(err_begun == 1 && sink_begun == before, "the errand's sink opened, not the OTA slot");
+        CHECK(strcmp(err_board, "sensecap-p1-pro") == 0 && strcmp(err_version, "0.7.0") == 0,
+              "board %s version %s", err_board, err_version);
+        /* The holder never links: the errand fails and says so. */
+        now_s += 5; xfw_poll(); for (int k = 0; k < 4; k++) { now_s += 21; xfw_poll(); }
+        CHECK(err_failed == 1 && !xfw_errand_active(), "the errand ended and told its asker (%s)", err_why);
+    }
 
     printf("xfw host tests: %s (%d failed)\n", fails ? "FAIL" : "ok", fails);
     return fails ? 1 : 0;

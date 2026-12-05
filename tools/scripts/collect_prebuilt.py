@@ -132,7 +132,35 @@ def collect(b):
         subprocess.run([sys.executable, UF2CONV[0], "-f", "0xADA52840", "-c",
                         "-b", hex(base), "-o", os.path.join(out, "firmware.uf2"), binf],
                        check=True, stdout=subprocess.DEVNULL)
-        return f"{b['id']}: firmware.uf2 at 0x{base:x}, {len(image)} bytes (v{version})"
+        # The over-the-air image (docs/update-carriers.md): the flat bytes from
+        # the application's start, what update.cpp stages and the approval
+        # "xprsfw1 <board> <ver> <size> <sha256>" covers; the hex, and the
+        # Adafruit serial-DFU package the app's cable flasher sends.
+        shutil.copy2(binf, os.path.join(out, "firmware.bin"))
+        shutil.copy2(hexf, os.path.join(out, "firmware.hex"))
+        made = ["firmware.uf2", "firmware.bin", "firmware.hex"]
+        zipf = os.path.join(build, "firmware.zip")
+        if not os.path.isfile(zipf):
+            nrfutil = shutil.which("adafruit-nrfutil") or os.path.expanduser(
+                "~/.platformio/packages/tool-adafruit-nrfutil/adafruit-nrfutil")
+            if os.path.exists(nrfutil):
+                subprocess.run([nrfutil, "dfu", "genpkg", "--dev-type", "0x0052",
+                                "--application", hexf, zipf], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.isfile(zipf):
+            shutil.copy2(zipf, os.path.join(out, "firmware.zip"))
+            made.append("firmware.zip")
+        manifest = {
+            "name": f"XPRS {b.get('name')}",
+            "version": version or "unknown",
+            "family": "nrf52",
+            "app_base": base,
+            "builds": [{"chipFamily": "nRF52840",
+                        "parts": [{"path": "firmware.bin", "offset": base}]}],
+            "files": made,
+        }
+        json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), indent=2)
+        return f"{b['id']}: {', '.join(made)} at 0x{base:x}, {len(image)} bytes (v{version})"
 
     return f"{b['id']}: family {fam!r} not handled"
 

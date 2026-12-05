@@ -46,6 +46,15 @@ static struct {
     char from[XPRS_CALL_LEN_MAX];       /* who replayed it: a holder */
 } s_best;
 
+/* An errand for another station (xfw_errand): a digest, and where its bytes go. */
+static struct {
+    bool open;
+    uint8_t sha[32];
+    const xfw_errand_sink_t *sink;
+    uint32_t since_s;
+} s_err;
+#define ERRAND_MAX_S (2u * 3600u)
+
 /* Digests that failed, and when: not tried again for FAIL_HOLD_S. */
 static struct { uint8_t sha[32]; uint32_t at_s; } s_failed[3];
 static int s_failed_n;
@@ -166,7 +175,9 @@ void xfw_on_wire(const char *wire, int len)
         const char *nm = strstr(wire, " name:");
         if (!nm) return;
         size_t bl = strlen(s_cfg.board);
-        if (strncmp(nm + 6, s_cfg.board, bl) != 0 || nm[6 + bl] != '-') return;
+        /* An errand wants another board's description, whichever it is:
+         * the digest decides, in consider(). */
+        if (!s_err.open && (strncmp(nm + 6, s_cfg.board, bl) != 0 || nm[6 + bl] != '-')) return;
     } else if (strncmp(wire, "t:result ", 9) == 0) {
         if (s_f.state != ST_ASKED) return;
         const char *r = strstr(wire, " r:");
@@ -209,6 +220,19 @@ static void consider(const xprs_t *p, const char *from, uint32_t now)
     s_heard_at_s = now;                      /* the folder reached us, whatever it holds for this board */
     xfolder_entry_t e;
     if (!xfolder_desc_member(p, &e)) return;
+    if (s_err.open) {
+        /* The errand's digest, whatever board and channel it is for. */
+        if (memcmp(e.sha, s_err.sha, 32) != 0) return;
+        xfolder_image_t img;
+        if (!xfolder_image_of(e.name, &img)) return;
+        s_best.used = true;
+        s_best.e = e;
+        s_best.img = img;
+        snprintf(s_best.from, sizeof s_best.from, "%s", from ? from : "");
+        s_retry_s = 0;
+        say("fwfetch: errand: %s %s found (%u bytes)", img.board, img.version, (unsigned)e.size);
+        return;
+    }
     char tag[16] = "";
     xprs_get_str(p, "tag", tag, sizeof tag);
     const char *chan = s_cfg.channel ? s_cfg.channel() : "stable";
@@ -226,16 +250,47 @@ static void consider(const xprs_t *p, const char *from, uint32_t now)
         img.board, img.version, (unsigned)e.size, running);
 }
 
+/* The sink: this station's OTA slot, or an errand's. */
+static bool sk_begin(void)
+{
+    if (s_err.open) return s_err.sink->begin(s_best.img.board, s_best.img.version, s_best.e.size, s_best.e.sha);
+    return s_cfg.sink_begin(s_best.img.version, s_best.e.size, s_best.e.sha);
+}
+static bool sk_write(const uint8_t *d, size_t n) { return s_err.open ? s_err.sink->write(d, n) : s_cfg.sink_write(d, n); }
+static bool sk_finish(void) { return s_err.open ? s_err.sink->finish() : s_cfg.sink_finish(); }
+static void sk_abort(void)
+{
+    if (s_err.open) { if (s_err.sink->abort) s_err.sink->abort(); }
+    else if (s_cfg.sink_abort) s_cfg.sink_abort();
+}
+static void errand_end(const char *why)
+{
+    if (!s_err.open) return;
+    const xfw_errand_sink_t *sk = s_err.sink;
+    memset(&s_err, 0, sizeof s_err);
+    s_best.used = false;
+    if (why && sk && sk->failed) sk->failed(why);
+}
+
 static void reset_fetch(const char *why)
 {
     if (s_f.res) { rns_res_free(s_f.res); s_f.res = NULL; }
-    if (s_f.sink_open && s_cfg.sink_abort) s_cfg.sink_abort();
+    if (s_f.sink_open) sk_abort();
     memset(&s_f, 0, sizeof s_f);
     if (why) snprintf(s_f.why, sizeof s_f.why, "%s", why);
 }
 
 static void fetch_failed(const char *why, uint32_t now)
 {
+    if (s_err.open) {
+        /* An errand is not this station's update: nothing is held against
+         * the digest, the asker is told, and our own cadence resumes. */
+        say("fwfetch: errand failed: %s", why);
+        reset_fetch(why);
+        s_try = 0;
+        errand_end(why);
+        return;
+    }
     s_try = 0;
     s_round_asked = s_round_429 = false;
     say("fwfetch: %s failed: %s", s_best.used ? s_best.img.version : "?", why);
@@ -251,7 +306,7 @@ static bool sink_write(const uint8_t *d, size_t len, void *ctx)
 {
     (void)ctx;
     if (!s_f.sink_open) return false;
-    if (!s_cfg.sink_write(d, len)) return false;
+    if (!sk_write(d, len)) return false;
     s_f.got += (uint32_t)len;
     s_f.last_part_s = s_f.last_progress_s = s_cfg.now_s();
     return true;
@@ -423,7 +478,7 @@ static void on_result(const xprs_t *p, uint32_t now)
          * GET_FILE went into a dead socket and the link died with it. A
          * resumed transfer has its slot and goes straight to the link. */
         if (s_f.resume) { open_link(now); return; }
-        if (!s_cfg.sink_begin(s_best.img.version, s_best.e.size, s_best.e.sha)) {
+        if (!sk_begin()) {
             fetch_failed("no slot for the image", now);
             return;
         }
@@ -456,7 +511,7 @@ void xfw_on_link_packet(const rns_packet_t *p)
                  * it has and asks for the rest: GET_RANGE from the byte it
                  * stopped at (the files protocol's 0x06), which the holder
                  * serves as a resource like any other. */
-                if (!s_f.sink_open && !s_cfg.sink_begin(s_best.img.version, s_best.e.size, s_best.e.sha)) {
+                if (!s_f.sink_open && !sk_begin()) {
                     snprintf(s_f.why, sizeof s_f.why, "no slot for the image");
                     s_f.state = ST_FINISHING;
                 } else {
@@ -538,6 +593,13 @@ void xfw_poll(void)
     }
 
     bool enabled = s_cfg.enabled && s_cfg.enabled() && s_have_key;
+    if (s_err.open) {
+        /* The owner asked for it: fwauto does not decide, the key does. */
+        enabled = s_have_key;
+        if (now - s_err.since_s > ERRAND_MAX_S && s_f.state == ST_IDLE) {
+            errand_end("the publisher's folder did not name that image");
+        }
+    }
     switch (s_f.state) {
     case ST_IDLE:
         if (enabled && now >= s_next_ask_s && !(s_cfg.busy && s_cfg.busy())) {
@@ -623,6 +685,17 @@ void xfw_poll(void)
             break;
         }
         if (s_f.why[0]) { fetch_failed(s_f.why, now); break; }
+        if (s_err.open) {
+            say("fwfetch: errand: %s %s arrived (%u bytes)", s_best.img.board,
+                s_best.img.version, (unsigned)s_f.got);
+            if (s_f.res) { rns_res_free(s_f.res); s_f.res = NULL; }
+            bool ok = sk_finish();
+            s_f.sink_open = false;
+            if (!ok) { fetch_failed("the image did not check", now); break; }
+            reset_fetch(NULL);
+            errand_end(NULL);
+            break;
+        }
         say("fwfetch: %s %s arrived (%u bytes), installing", s_best.img.board,
             s_best.img.version, (unsigned)s_f.got);
         if (s_f.res) { rns_res_free(s_f.res); s_f.res = NULL; }
@@ -637,6 +710,29 @@ void xfw_poll(void)
     }
     unlock();
 }
+
+bool xfw_errand(const uint8_t sha[32], const xfw_errand_sink_t *sink)
+{
+    if (!s_on || !sink || !sha) return false;
+    lock();
+    bool ok = !s_err.open && s_f.state == ST_IDLE && s_have_key;
+    if (ok) {
+        memset(&s_err, 0, sizeof s_err);
+        s_err.open = true;
+        memcpy(s_err.sha, sha, 32);
+        s_err.sink = sink;
+        s_err.since_s = s_cfg.now_s();
+        s_best.used = false;               /* our own candidate waits */
+        s_next_ask_s = s_err.since_s;      /* ask the folder now */
+        s_retry_s = 0;
+        s_try = 0;
+        say("fwfetch: errand for an image of another station");
+    }
+    unlock();
+    return ok;
+}
+
+bool xfw_errand_active(void) { return s_err.open; }
 
 const char *xfw_state(char *buf, size_t cap)
 {

@@ -1082,6 +1082,66 @@ static void console(int c)
     }
 }
 
+/* ── Firmware through a carrier (docs/update-carriers.md) ──────────────
+ *
+ * XBLOB-L frames on XPRS LoRa, through the same ledger as everything else,
+ * and cmd:zchan's lease: the radio moves live to XPRS LoRa for a transfer
+ * and comes back to the configured channel (update.cpp decides when;
+ * nothing is written to /xprs/cfg, so a reboot is also the way home). */
+static int p1_lora_frame(const uint8_t *f, int len)
+{
+    if (!s_radio_up || s_mt || len <= 0 || len > 255) return -1;
+    if (!channel_free()) { s_radio.startReceive(); s_rx_pending = false; return -2; }
+    if (!xb_spend(&s_lora, xb_lora_airtime_ms(&s_air, len), false)) {
+        s_radio.startReceive();
+        s_rx_pending = false;
+        return -2;
+    }
+    return radio_tx(f, len) ? 0 : -2;
+}
+
+static bool p1_lora_is_xprs(void) { return s_radio_up && !s_mt; }
+
+static void lora_pick(void);
+static bool s_lease_from_mt, s_lease_mesh_was;
+static void radio_retune(void)
+{
+    s_radio.standby();
+    s_radio.setFrequency(s_net.freq_mhz);
+    s_radio.setBandwidth(s_net.bw_khz);
+    s_radio.setSpreadingFactor(s_net.sf);
+    s_radio.setSyncWord(s_net.sync);
+    s_radio.setPreambleLength(s_net.preamble);
+    s_air.bw_hz = (uint32_t)(s_net.bw_khz * 1000.0f);
+    s_air.sf = s_net.sf;
+    s_air.preamble = (uint8_t)s_net.preamble;
+    s_radio.startReceive();
+    s_rx_pending = false;
+}
+
+static bool p1_chan(bool xprs)
+{
+    if (!s_radio_up) return false;
+    if (xprs) {
+        if (!s_mt) return true;                 /* already there */
+        s_lease_from_mt = true;
+        s_lease_mesh_was = s_mesh_on;
+        s_mesh_on = false;                      /* the bridge pauses on XPRS LoRa */
+        s_net = (lora_net_t){ "xprs", LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_SYNC_WORD, LORA_PREAMBLE };
+        s_mt = false;
+        radio_retune();
+        Serial.println("lora: on XPRS LoRa for a firmware transfer (lease)");
+        return true;
+    }
+    if (!s_lease_from_mt) return true;
+    s_lease_from_mt = false;
+    lora_pick();                                /* the configured channel, as at boot */
+    radio_retune();
+    s_mesh_on = s_lease_mesh_was;
+    Serial.printf("lora: back on %s\n", s_net.name);
+    return true;
+}
+
 /* ── Bring-up ────────────────────────────────────────────────────────── */
 
 /* `lora_mode` from /xprs/cfg: meshtastic (the default) or xprs. */
@@ -1217,6 +1277,8 @@ static void station_setup(void)
     nst_cfg_load();
     static const xfw_cfg_t k_xfw = {
         .board = "sensecap-p1-pro", .call = nst_call(), .sign = nst_sign, .flush = bearers_flush,
+        .lora = &s_lora, .lora_is_xprs = p1_lora_is_xprs, .lora_frame = p1_lora_frame,
+        .chan = p1_chan,
     };
     xfw_init(&k_xfw, nst_boot_epoch());
     ble_begin();
@@ -1307,9 +1369,17 @@ static void station_loop(void)
                 Serial.printf("lora: readData failed (%d)\n", st);
         } else if (s_mt) {
             Serial.printf("lora: dropped a %u-byte frame\n", (unsigned)n);
+        } else if (n > 0 && n <= MT_FRAME_MAX && n > XB_WIRE_MAX) {
+            /* Longer than a wire: only an XBLOB-L frame may be. */
+            if (s_radio.readData(buf, n) == RADIOLIB_ERR_NONE && xblob_is_frame(buf, (int)n))
+                xfw_lora_frame(buf, (int)n);
+            else
+                Serial.printf("lora: dropped a %u-byte frame, longer than a wire\n", (unsigned)n);
         } else if (n > 0 && n <= XB_WIRE_MAX) {
             int st = s_radio.readData(buf, n);
-            if (st == RADIOLIB_ERR_NONE) {
+            if (st == RADIOLIB_ERR_NONE && xblob_is_frame(buf, (int)n)) {
+                xfw_lora_frame(buf, (int)n);       /* a firmware transfer's frame */
+            } else if (st == RADIOLIB_ERR_NONE) {
                 buf[n] = 0;
                 /* Straight through: unlike the ESP-NOW bearer, nothing here
                  * runs on a borrowed task, so the SHA-256 an identifier costs

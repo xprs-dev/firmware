@@ -79,6 +79,26 @@ typedef struct {
 
 void xfw_start(const xfw_cfg_t *cfg);
 
+/**
+ * An errand: fetch the publisher's image with digest [sha] -- for ANOTHER
+ * station, any board -- into [sink], through the same folder, the same
+ * approval key and the same holders as this station's own updates
+ * (docs/update-carriers.md 2.2, `src:folder`). The description must be
+ * signed by the pinned publisher and name an image `<board>-<ver>.bin` with
+ * that digest; [sink]->begin learns the board and version from it.
+ * Nothing is installed here: the sink keeps the bytes (a carrier's file).
+ * False when a fetch of our own or another errand is under way.
+ */
+typedef struct {
+    bool (*begin)(const char *board, const char *version, size_t size, const uint8_t sha[32]);
+    bool (*write)(const uint8_t *data, size_t len);
+    bool (*finish)(void);              /* every byte arrived */
+    void (*abort)(void);
+    void (*failed)(const char *why);   /* the errand ended without the image */
+} xfw_errand_sink_t;
+bool xfw_errand(const uint8_t sha[32], const xfw_errand_sink_t *sink);
+bool xfw_errand_active(void);
+
 /** Every heard wire, from any task: cheap unless it is a `t:file` from the
  *  publisher or a `t:result` for an ask of ours, which are parked for
  *  xfw_poll(). */

@@ -1,0 +1,8 @@
+{
+  "name": "xprs_carrier",
+  "version": "0.1.0",
+  "description": "A carrier: delivers another station's signed firmware update over XPRS LoRa (docs/update-carriers.md)",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": { "srcFilter": ["+<xcarry.c>"] }
+}

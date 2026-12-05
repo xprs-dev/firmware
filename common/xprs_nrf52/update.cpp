@@ -36,6 +36,8 @@
 
 extern "C" {
 #include "xprs_auth.h"
+#include "xprs_blob.h"
+#include "detools.h"
 #include "xprssig.h"
 #include "tinynimble.h"
 #include "nrf_sdm.h"
@@ -105,6 +107,19 @@ static struct {
     char     from[16], id[8];
     xb_t    *bearer;
 } s_ses;
+
+/* ── docs/update-carriers.md: XBLOB-L, delta, the channel lease ─────────── */
+#define XFW_LORA_IDLE_MS (6u * 3600u * 1000u)   /* a LoRa session waits out a carrier's ledger */
+#define LEASE_MAX_S      (2u * 3600u)
+#define LEASE_IDLE_MS    (10u * 60u * 1000u)
+static uint8_t  s_backup_erased[(XFW_SLOT / XFW_PAGE + 7) / 8];
+static xblob_t  s_lblob;                 /* the image on XPRS LoRa */
+static bool     s_lblob_on, s_lblob_due, s_base_checked;
+static uint32_t s_lblob_last_ms;
+static uint8_t  s_run_sha8[8];
+static bool     s_run_sha_known;
+static bool     s_lease, s_lease_switch_due;
+static uint32_t s_lease_end_epoch, s_lease_switch_at_ms, s_lease_frame_ms;
 
 /* ── Flash through the SoftDevice: nrf_flash.cpp ─────────────────────── */
 
@@ -278,14 +293,15 @@ static void session_close(void) { memset(&s_ses, 0, sizeof s_ses); }
  * slot up front (~40 pages, ~3.5 s of back-to-back flash ops) starved the
  * SoftDevice's radio and dropped the BLE link mid-install; spread one 85 ms
  * erase between chunk receptions and the link keeps its connection events. */
-static bool stage_page_ready(uint32_t off)
+static bool region_page_ready(uint32_t base, uint8_t *erased, uint32_t off)
 {
     uint32_t pg = off / XFW_PAGE;
-    if (s_ses.erased[pg >> 3] & (1u << (pg & 7))) return true;
-    if (!page_erase(XFW_STAGE + pg * XFW_PAGE)) return false;
-    s_ses.erased[pg >> 3] |= (uint8_t)(1u << (pg & 7));
+    if (erased[pg >> 3] & (1u << (pg & 7))) return true;
+    if (!page_erase(base + pg * XFW_PAGE)) return false;
+    erased[pg >> 3] |= (uint8_t)(1u << (pg & 7));
     return true;
 }
+static bool stage_page_ready(uint32_t off) { return region_page_ready(XFW_STAGE, s_ses.erased, off); }
 
 static int cmd_update(xb_t *b, const xprs_t *p, const char *from, const char *id, char *m, int mcap)
 {
@@ -313,6 +329,10 @@ static int cmd_update(xb_t *b, const xprs_t *p, const char *from, const char *id
     }
     s_ses.last_ms = millis();
     s_ses.bearer = b;
+    /* Heard on XPRS LoRa from a carrier: the image may come as XBLOB-L. Our
+     * START(tag), right after this 202, is how the carrier learns it. */
+    if (b && b == s_cfg.lora && s_cfg.lora_frame && s_cfg.lora_is_xprs && s_cfg.lora_is_xprs())
+        s_lblob_due = true;
     snprintf(s_ses.from, sizeof s_ses.from, "%s", from);
     snprintf(s_ses.id, sizeof s_ses.id, "%s", id);
     snprintf(m, mcap, "send %lu zfw chunks of %d, then zfwsig", (unsigned long)s_ses.nchunks, XFW_CHUNK);
@@ -391,6 +411,7 @@ static bool cmd_zfw(xb_t *b, const xprs_t *p)
     mark_chunk(i);
     s_ses.got++;
     s_ses.last_ms = millis();
+    s_lease_frame_ms = s_ses.last_ms;
     if ((s_ses.got % 50) == 0 || s_ses.got == s_ses.nchunks)
         Serial.printf("update: %lu/%lu chunks\n", (unsigned long)s_ses.got, (unsigned long)s_ses.nchunks);
     try_install(b);
@@ -516,6 +537,185 @@ void xfw_gatt_rx(const char *wire, int len, xfw_reply_fn reply)
     s_reply = NULL;
 }
 
+/* ── XBLOB-L and delta (docs/update-carriers.md 2.4, 2.5) ───────────────── */
+
+/* The first 8 bytes of the running image's sha256: what a delta's base_sha
+ * must be. Hashed once, when the first delta manifest asks. */
+static bool base_matches(const uint8_t base8[8])
+{
+    if (!s_run_sha_known) {
+        uint8_t full[32];
+        xprs_sha256((const uint8_t *)XFW_APP, running_image_size(), full);
+        memcpy(s_run_sha8, full, 8);
+        s_run_sha_known = true;
+    }
+    return memcmp(base8, s_run_sha8, 8) == 0;
+}
+
+/* A delta's patch lands in BACKUP: its old contents are overwritten at
+ * install anyway, when APP is copied there. */
+static int backup_write(uint32_t off, const uint8_t *src, int len)
+{
+    if (off + (uint32_t)len > XFW_SLOT || len <= 0 || len > 240) return -1;
+    if (!region_page_ready(XFW_BACKUP, s_backup_erased, off)) return -1;
+    if (!region_page_ready(XFW_BACKUP, s_backup_erased, off + (uint32_t)len - 1)) return -1;
+    uint32_t buf[(240 + 3) / 4];
+    memset(buf, 0xFF, sizeof buf);
+    memcpy(buf, src, (size_t)len);
+    return words_write(XFW_BACKUP + off, buf, ((uint32_t)len + 3) / 4) ? 0 : -1;
+}
+
+/* detools from APP (memory-mapped) to STAGE, a page at a time. */
+static uint32_t s_from_pos, s_out_off, s_page_fill;
+static uint32_t s_pagebuf[XFW_PAGE / 4];
+static int dt_from_read(void *a, uint8_t *buf, size_t size)
+{
+    (void)a;
+    if (s_from_pos + size > XFW_SLOT) return -1;
+    memcpy(buf, (const void *)(XFW_APP + s_from_pos), size);
+    s_from_pos += (uint32_t)size;
+    return 0;
+}
+static int dt_from_seek(void *a, int offset)
+{
+    (void)a;
+    long p = (long)s_from_pos + offset;
+    if (p < 0 || p > (long)XFW_SLOT) return -1;
+    s_from_pos = (uint32_t)p;
+    return 0;
+}
+static bool out_flush(void)
+{
+    if (!s_page_fill) return true;
+    uint8_t *pg = (uint8_t *)s_pagebuf;
+    uint32_t pad = (4 - (s_page_fill & 3)) & 3;
+    memset(pg + s_page_fill, 0xFF, pad);
+    if (!stage_page_ready(s_out_off)) return false;
+    if (!words_write(XFW_STAGE + s_out_off, s_pagebuf, (s_page_fill + 3) / 4)) return false;
+    s_out_off += s_page_fill;
+    s_page_fill = 0;
+    return true;
+}
+static int dt_to_write(void *a, const uint8_t *buf, size_t size)
+{
+    (void)a;
+    uint8_t *pg = (uint8_t *)s_pagebuf;
+    while (size) {
+        if (s_out_off + s_page_fill >= XFW_SLOT) return -1;
+        size_t n = XFW_PAGE - s_page_fill;
+        if (n > size) n = size;
+        memcpy(pg + s_page_fill, buf, n);
+        s_page_fill += (uint32_t)n;
+        buf += n; size -= n;
+        if (s_page_fill == XFW_PAGE && !out_flush()) return -1;
+    }
+    return 0;
+}
+
+static void apply_delta(void)
+{
+    struct detools_apply_patch_t ap;
+    xfw_blob_reset();                    /* STAGE pages erased afresh */
+    s_from_pos = s_out_off = s_page_fill = 0;
+    uint32_t psize = s_lblob.psize;
+    int r = detools_apply_patch_init(&ap, dt_from_read, dt_from_seek, psize, dt_to_write, NULL);
+    for (uint32_t off = 0; r >= 0 && off < psize; off += 512) {
+        uint32_t n = psize - off < 512 ? psize - off : 512;
+        r = detools_apply_patch_process(&ap, (const uint8_t *)(XFW_BACKUP + off), n);
+        NRF_WDT->RR[0] = WDT_RR_RR_Reload;
+    }
+    if (r >= 0) r = detools_apply_patch_finalize(&ap);
+    if (r >= 0 && !out_flush()) r = -1;
+    if (r < 0 || s_out_off != s_ses.size) {
+        Serial.printf("update: the patch did not apply (%d, %lu of %lu bytes)\n", r,
+                      (unsigned long)s_out_off, (unsigned long)s_ses.size);
+        answer(s_ses.bearer, s_ses.from, s_ses.id, 500, "image does not hash to sha: -- the patch did not apply");
+        return;
+    }
+    Serial.printf("update: patch applied, %lu bytes in STAGE\n", (unsigned long)s_out_off);
+    xfw_blob_finish(s_lblob.sig85);      /* the same hash and approval as always */
+}
+
+static int lb_send(void *c, const uint8_t *f, int n)
+{
+    (void)c;
+    int rc = s_cfg.lora_frame ? s_cfg.lora_frame(f, n) : -1;
+    return rc == 0 ? XBLOB_SEND_OK : rc == -2 ? XBLOB_SEND_BUSY : -1;
+}
+static int lb_write(void *c, uint32_t off, const uint8_t *src, int len)
+{
+    (void)c;
+    s_lblob_last_ms = s_lease_frame_ms = millis();
+    return s_lblob.kind == XBLOB_KIND_DELTA ? backup_write(off, src, len) : xfw_blob_write(off, src, len);
+}
+static void lb_done(void *c, bool ok)
+{
+    (void)c;
+    s_lblob_on = false;
+    if (!ok) { Serial.println("xblob-l: the transfer ended without the image"); return; }
+    if (s_lblob.kind == XBLOB_KIND_DELTA) apply_delta();
+    else xfw_blob_finish(s_lblob.sig85);
+}
+static const xblob_ops_t k_lb_ops = { NULL, lb_send, NULL, lb_write, lb_done };
+
+static void lblob_begin(void)
+{
+    xfw_blob_reset();
+    memset(s_backup_erased, 0, sizeof s_backup_erased);
+    s_base_checked = false;
+    s_lblob_on = true;
+    s_lblob_last_ms = millis();
+    xblob_recv_start_lane(&s_lblob, &k_lb_ops, s_ses.sha, s_ses.size, XBLOB_LANE_LORA, millis());
+}
+
+void xfw_lora_frame(const uint8_t *f, int len)
+{
+    if (!s_lblob_on || !s_ses.open) return;
+    s_lblob_last_ms = s_lease_frame_ms = millis();
+    xblob_rx(&s_lblob, f, len, millis());
+    if (!s_base_checked && s_lblob_on && s_lblob.manifest_ok) {
+        s_base_checked = true;
+        if (s_lblob.kind == XBLOB_KIND_DELTA) {
+            /* A delta overwrites BACKUP: never while an image is still on
+             * probation (BACKUP is what would bring the station back), and
+             * never against an image that is not the one it was made for. */
+            bool ok = s_lblob.psize <= XFW_SLOT && !(s_probation && !s_proved) &&
+                      base_matches(s_lblob.base8);
+            if (!ok) {
+                Serial.println("xblob-l: delta refused (base) -- asking for the full image");
+                xblob_fail(&s_lblob, XBLOB_FAIL_BASE);
+                lblob_begin();          /* and listen for the full one */
+            }
+        } else if (s_lblob.kind != XBLOB_KIND_FULL) {
+            xblob_fail(&s_lblob, XBLOB_FAIL_BASE);
+            lblob_begin();
+        }
+    }
+}
+
+bool xfw_lease_active(void) { return s_lease; }
+
+/* cmd:zchan lora:xprs until:<ts> -- the lease (2.3). Answered on the channel
+ * we are on; the move happens a few seconds later, so the answer leaves. */
+static int cmd_zchan(const xprs_t *p, char *m, int mcap)
+{
+    if (!s_cfg.chan) { snprintf(m, mcap, "no channel lease on this board"); return 501; }
+    char lora[12] = "", until[24] = "";
+    xprs_get_str(p, "lora", lora, sizeof lora);
+    xprs_get_str(p, "until", until, sizeof until);
+    if (strcmp(lora, "xprs") != 0) { snprintf(m, mcap, "lora:xprs is the only transfer channel"); return 400; }
+    uint32_t now = xauth_platform_now();
+    if (!now) { snprintf(m, mcap, "this station has no clock yet"); return 503; }
+    uint32_t end = until[0] ? xauth_ts_epoch(until) : now + LEASE_MAX_S;
+    if (!end || end <= now) { snprintf(m, mcap, "until: is not ahead"); return 400; }
+    if (end > now + LEASE_MAX_S) end = now + LEASE_MAX_S;
+    s_lease_end_epoch = end;
+    if (!s_lease) { s_lease_switch_due = true; s_lease_switch_at_ms = millis() + 3000; }
+    s_lease_frame_ms = millis();
+    snprintf(m, mcap, "on xprs for %lu min", (unsigned long)((end - now) / 60));
+    return 200;
+}
+
 bool xfw_handle(xb_t *b, const xprs_t *p)
 {
     char cmd[16] = "";
@@ -525,7 +725,7 @@ bool xfw_handle(xb_t *b, const xprs_t *p)
     if (strcmp(cmd, "zfw") == 0)    return cmd_zfw(b, p);
     if (strcmp(cmd, "zfwsig") == 0) return cmd_zfwsig(b, p);
     if (strcmp(cmd, "zfwq") == 0)   return cmd_zfwq(b, p);
-    if (strcmp(cmd, "update") != 0 && strcmp(cmd, "zdiag") != 0) return false;
+    if (strcmp(cmd, "update") != 0 && strcmp(cmd, "zdiag") != 0 && strcmp(cmd, "zchan") != 0) return false;
 
     /* The signed ones: one gate, the ESP32's (xprs_auth). */
     char id[8], from[16];
@@ -551,6 +751,7 @@ bool xfw_handle(xb_t *b, const xprs_t *p)
     }
     char m[200] = "";
     int code = strcmp(cmd, "update") == 0 ? cmd_update(b, p, from, id, m, sizeof m)
+             : strcmp(cmd, "zchan") == 0  ? cmd_zchan(p, m, sizeof m)
                                            : cmd_zdiag(m, sizeof m);
     xauth_remember(id, code);
     answer(b, from, id, code, m);
@@ -569,9 +770,33 @@ void xfw_tick(uint32_t now_ms, bool radio_up)
         s_proved = true;
         Serial.printf("update: %s has proved itself -- kept at the next boot\n", XPRS_FW_VERSION);
     }
-    if (s_ses.open && now_ms - s_ses.last_ms > XFW_IDLE_MS) {
-        Serial.println("update: session idle for 30 min -- dropped");
-        session_close();
+    if (s_lblob_due) { s_lblob_due = false; if (s_ses.open) lblob_begin(); }
+    if (s_lblob_on) xblob_tick(&s_lblob, now_ms);
+    {
+        /* A LoRa session waits out a carrier's airtime ledger: six hours of
+         * silence, not thirty minutes, before it is dropped. */
+        uint32_t last = s_lblob_on && s_lblob_last_ms > s_ses.last_ms ? s_lblob_last_ms : s_ses.last_ms;
+        uint32_t idle = s_lblob_on ? XFW_LORA_IDLE_MS : XFW_IDLE_MS;
+        if (s_ses.open && now_ms - last > idle) {
+            Serial.println("update: session idle -- dropped");
+            s_lblob_on = false;
+            session_close();
+        }
+    }
+    /* The lease: move after the answer has left; come back at until:, after
+     * ten minutes without a transfer frame, or (by not being written down)
+     * at any reboot. */
+    if (s_lease_switch_due && (int32_t)(now_ms - s_lease_switch_at_ms) >= 0) {
+        s_lease_switch_due = false;
+        if (s_cfg.chan && s_cfg.chan(true)) { s_lease = true; s_lease_frame_ms = now_ms; }
+    }
+    if (s_lease) {
+        uint32_t ep = xauth_platform_now();
+        if ((ep && ep >= s_lease_end_epoch) || now_ms - s_lease_frame_ms > LEASE_IDLE_MS) {
+            Serial.println("update: channel lease over -- back to the configured channel");
+            s_lease = false;
+            if (s_cfg.chan) s_cfg.chan(false);
+        }
     }
 }
 

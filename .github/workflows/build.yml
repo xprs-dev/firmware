@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board: [tdeck, tdongle-s3, m5stack-core, heltec-v3, epaper-1in54, esp32c3-mini, generic]
+        board: [tdeck, tdongle-s3, m5stack-core, heltec-v3, epaper-1in54, esp32c3-mini, generic, sensecap-p1-pro, sensecap-t1000e]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -67,7 +67,8 @@ jobs:
         run: |
           PROJ=$(python3 -c "import yaml;print(yaml.safe_load(open('models/${{ matrix.board }}/board.yml'))['firmware']['project'])")
           ENV=$(python3 -c "import yaml;print(yaml.safe_load(open('models/${{ matrix.board }}/board.yml'))['firmware']['env'])")
-          cp "$PROJ/src/wifi_secrets.h.example" "$PROJ/src/wifi_secrets.h"
+          # The nRF52 boards have no WiFi and no secrets file to stand in.
+          [ -f "$PROJ/src/wifi_secrets.h.example" ] && cp "$PROJ/src/wifi_secrets.h.example" "$PROJ/src/wifi_secrets.h"
           [ -f "$PROJ/src/fw_secrets.h.example" ] && cp "$PROJ/src/fw_secrets.h.example" "$PROJ/src/fw_secrets.h"
           echo "proj=$PROJ" >> "$GITHUB_OUTPUT"
           echo "env=$ENV" >> "$GITHUB_OUTPUT"
@@ -78,12 +79,15 @@ jobs:
         run: |
           MAP=$(ls "${{ steps.proj.outputs.proj }}/.pio/build/${{ steps.proj.outputs.env }}"/*.map 2>/dev/null | head -1)
           [ -n "$MAP" ] || { echo "no map file"; exit 0; }
-          IDF=$(ls -d ~/.platformio/packages/framework-espidf)
+          IDF=$(ls -d ~/.platformio/packages/framework-espidf 2>/dev/null) || { echo "not an ESP-IDF build"; exit 0; }
           python3 -m pip install -q -r "$IDF/tools/requirements/requirements.core.txt" >/dev/null 2>&1 || true
           IDF_PATH="$IDF" python3 "$IDF/tools/idf_size.py" --archives "$MAP" | head -45
       - uses: actions/upload-artifact@v4
         with:
           name: image-${{ matrix.board }}
-          path: ${{ steps.proj.outputs.proj }}/.pio/build/${{ steps.proj.outputs.env }}/firmware.bin
+          path: |
+            ${{ steps.proj.outputs.proj }}/.pio/build/${{ steps.proj.outputs.env }}/firmware.bin
+            ${{ steps.proj.outputs.proj }}/.pio/build/${{ steps.proj.outputs.env }}/firmware.hex
+            ${{ steps.proj.outputs.proj }}/.pio/build/${{ steps.proj.outputs.env }}/firmware.zip
           retention-days: 7
           if-no-files-found: error

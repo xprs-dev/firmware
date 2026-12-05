@@ -177,8 +177,15 @@ def main(argv):
             continue
         name = f"{bid}-{version}.bin"
         shutil.copy2(img, os.path.join(stage, name))
+        sha, size = sha256_of(img), os.path.getsize(img)
+        # The publisher's approval of exactly this image for exactly this
+        # board (XPRS.md 11.8): what an nRF52 station checks before it
+        # installs, and what a carrier is handed (cmd:zcarry apv:,
+        # docs/update-carriers.md 2.2) and checks before it sends a byte.
+        approval = subprocess.run([xsign, priv, f"xprsfw1 {bid} {version} {size} {sha}"],
+                                  capture_output=True, text=True, check=True).stdout.strip()
         members.append({"board": bid, "version": version, "name": name,
-                        "sha256": sha256_of(img), "size": os.path.getsize(img),
+                        "sha256": sha, "size": size, "approval": approval,
                         "url": f"{RAW_URL}/models/{bid}/{sub}/firmware.bin"})
     if not members:
         sys.exit(f"publish_folder: no board has an image in models/*/{sub}")

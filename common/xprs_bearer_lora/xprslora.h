@@ -378,6 +378,16 @@ void xprslora_set_rx_cb(xprslora_rx_cb_t cb);
 /** Air one packet of our own, now. */
 bool xprslora_send(const char *wire, int len);
 
+/* ── XBLOB-L: binary frames on XPRS LoRa (docs/update-carriers.md 2.4) ───
+ * A frame whose first byte is 0x42 and second a XBLOB type is not XPRS text
+ * and goes to [cb] instead of the bearer, in `xprs` mode only. Sending one is
+ * charged to the same ledger as everything else: 0 sent, -2 not now (radio
+ * busy, channel taken, hour spent: ask again), -1 not possible here (wrong
+ * mode, no radio). */
+typedef void (*xprslora_blob_cb_t)(const uint8_t *frame, int len, int rssi);
+void xprslora_set_blob_cb(xprslora_blob_cb_t cb);
+int  xprslora_send_blob(const uint8_t *frame, int len);
+
 /** Offer a packet heard elsewhere for re-airing here (the bearer decides). */
 void xprslora_offer(const char *wire, int len);
 

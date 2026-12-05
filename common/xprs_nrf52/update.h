@@ -38,7 +38,24 @@ typedef struct {
     const char *call;                        /* this station's callsign */
     int (*sign)(char *wire, int len, int cap);  /* sig: on our answers */
     void (*flush)(uint32_t ms);              /* tick the bearers for this long before a reset */
+
+    /* ── docs/update-carriers.md: optional, NULL on a board without them ──
+     * XBLOB-L on XPRS LoRa (2.4): [lora] is the LoRa bearer (a cmd:update
+     * heard on it is answered with START(tag) when [lora_is_xprs] says the
+     * radio is on XPRS LoRa), [lora_frame] puts one binary frame on the air
+     * through the ledger: 0 sent, -2 not now, -1 not possible. */
+    xb_t *lora;
+    bool (*lora_is_xprs)(void);
+    int  (*lora_frame)(const uint8_t *f, int len);
+    /* cmd:zchan's lease (2.3): move the radio live to XPRS LoRa (true) or
+     * back to the configured mode (false). Nothing is written to config. */
+    bool (*chan)(bool xprs);
 } xfw_cfg_t;
+
+/* An XBLOB-L frame heard on LoRa (byte 0 = 0x42). */
+void xfw_lora_frame(const uint8_t *f, int len);
+/* True while a cmd:zchan lease holds the radio on XPRS LoRa. */
+bool xfw_lease_active(void);
 
 /* Before the SoftDevice: reads the probation file, and either clears it
  * (last boot proved itself), restores the previous image (three boots and

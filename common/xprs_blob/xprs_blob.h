@@ -82,6 +82,33 @@ extern "C" {
 #define XBLOB_STALL_MS     750    /* no block in this long -> ask for what's missing */
 #define XBLOB_MAX_ROUNDS   12     /* NEED passes before giving up (app then falls back) */
 
+/* ── XBLOB-L: the same protocol on a broadcast LoRa channel ────────────────
+ * (firmware/docs/update-carriers.md 2.4). Differences from the GATT lane:
+ * after the type byte every frame carries a 4-byte SESSION TAG (the first
+ * 4 bytes of the image's sha256, the one the signed cmd:update named) and a
+ * peer drops any frame whose tag is not its session's; there are no credit
+ * ACKs (the sender is paced by its airtime ledger, through BUSY); the
+ * receiver asks for what is missing after 60 s of silence instead of 750 ms,
+ * and retries a control frame every 20 s. A frame is at most 255 bytes, so a
+ * block is 240 as on GATT (6-byte header + 2-byte index). */
+#define XBLOB_LANE_GATT    0
+#define XBLOB_LANE_LORA    1
+#define XBLOB_TAGLEN       4
+#define XBLOB_L_STALL_MS   60000u
+#define XBLOB_L_RETRY_MS   20000u
+#define XBLOB_L_FRAME_MAX  255
+#define XBLOB_L_STALL_MAX  600000u   /* the longest a LoRa receiver waits between asks */
+
+/* Manifest version 2: kind (what the blocks carry), base_sha8 (the first 8
+ * bytes of the sha256 of the image a delta was made against) and
+ * payload_size (bytes actually sent). sha and size stay the OUTPUT image's,
+ * the ones the signed cmd:update names. Version 1 peers stop reading after
+ * the signature, so v2 is appended there. */
+#define XBLOB_VER2         2
+#define XBLOB_KIND_FULL    0
+#define XBLOB_KIND_DELTA   1     /* detools sequential patch, heatshrink */
+#define XBLOB_FAIL_BASE    5     /* a delta's base is not the image that runs */
+
 /* True when [d] is an XBLOB frame -- the GATT rx demux test. BOTH bytes
  * decide: the magic alone (0x42 = 'B') collides with the phone's legacy
  * parcel lane, whose frames begin with a two-ASCII-LETTER message id. Type
@@ -139,6 +166,19 @@ typedef struct {
     uint8_t  hashlen;
     char     sig85[XBLOB_SIG_MAX];
 
+    /* lane (XBLOB_LANE_*), its tag, and what a v2 manifest says */
+    uint8_t  lane;
+    uint8_t  hl;              /* header length: 2 on GATT, 6 on LoRa */
+    uint8_t  tag[XBLOB_TAGLEN];
+    uint8_t  mver;            /* manifest version sent / received */
+    uint8_t  kind;            /* XBLOB_KIND_* */
+    uint8_t  base8[8];
+    uint32_t psize;           /* payload bytes the blocks carry (= size for full) */
+    uint32_t last_tx_ms;      /* LoRa: when a control frame last went out */
+    uint8_t  fail_reason;     /* the peer's FAIL reason, 0 if none */
+    uint32_t stall_cur;       /* LoRa receiver: the silence it waits before asking, backing off */
+    bool     finished_ok;     /* server: the receiver said OK */
+
     /* receiver */
     uint8_t  have[XBLOB_BITMAP_BYTES];      /* block present + verified */
     uint8_t  hbits[XBLOB_BITMAP_BYTES];     /* manifest hash for block received */
@@ -181,6 +221,39 @@ void xblob_rx(xblob_t *s, const uint8_t *d, int len, uint32_t now_ms);
 
 /* The transport can take more: resume a blast paused on XBLOB_SEND_BUSY. */
 void xblob_tx_ready(xblob_t *s);
+
+/* XBLOB-L variants. RECEIVER: [lane] XBLOB_LANE_LORA tags every frame with
+ * sha[0..3] and sends START at once (the carrier takes it as "this target
+ * speaks XBLOB-L"). SERVER: [kind]/[base8]/[psize] describe a delta (kind
+ * XBLOB_KIND_DELTA, psize patch bytes, block_read reads the PATCH); a full
+ * image passes XBLOB_KIND_FULL, NULL, size. On GATT a full image still sends
+ * a version-1 manifest, byte for byte what the Dart peer expects. */
+void xblob_recv_start_lane(xblob_t *s, const xblob_ops_t *ops, const uint8_t sha[32],
+                           uint32_t size, uint8_t lane, uint32_t now_ms);
+void xblob_server_start_lane(xblob_t *s, const xblob_ops_t *ops, const uint8_t sha[32],
+                             uint32_t size, uint16_t blksz, const char *sig85,
+                             uint8_t lane, uint8_t kind, const uint8_t base8[8],
+                             uint32_t psize, uint32_t now_ms);
+
+/* A frame's session tag on the LoRa lane (bytes 2..5); false when too short. */
+static inline bool xblob_frame_tag(const uint8_t *d, int len, uint8_t tag[XBLOB_TAGLEN])
+{
+    if (len < 2 + XBLOB_TAGLEN) return false;
+    for (int i = 0; i < XBLOB_TAGLEN; i++) tag[i] = d[2 + i];
+    return true;
+}
+
+/* Send a FAIL with [reason] and end the session (the receiver's app found the
+ * base wrong, say). */
+void xblob_fail(xblob_t *s, uint8_t reason);
+
+/* The session ended (finished, failed or given up). */
+bool xblob_dead(const xblob_t *s);
+/* Server: true once it has been asked for nothing more (OK received). */
+bool xblob_server_finished(const xblob_t *s);
+/* Either side: blocks the receiver holds (server: as its last NEED said),
+ * and of how many. */
+void xblob_counts(const xblob_t *s, uint32_t *done, uint32_t *of);
 
 /* Call ~10 Hz: drives the receiver's stall->NEED timer. */
 void xblob_tick(xblob_t *s, uint32_t now_ms);

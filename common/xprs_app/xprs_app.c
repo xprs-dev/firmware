@@ -145,6 +145,7 @@ static uint32_t heap_floor(void);   /* the board's, or the default above */
 #include "esp_system.h"
 #include "xprs_psram.h"
 #include "xprs_core.h"
+#include "xcarry.h"
 
 static const char *TAG = "xprs";
 
@@ -1777,6 +1778,412 @@ static volatile bool s_keyres_repeat;
 static char     s_keyres_old[12];
 static char     s_keyres_id[8];
 
+/* ── A carrier: firmware for another station, delivered for its owner ─────
+ *
+ * docs/update-carriers.md 2.2, XPRS.md 11.8. The owner signs the TARGET's
+ * cmd:update and, for us, `cmd:zcarry to: r: bearer: src: apv:`; we check
+ * both and the publisher's approval, fetch the image from the folder we
+ * already follow (xfw_errand) into /idx/carry.bin, and xcarry delivers it
+ * on XPRS LoRa within its share of the hour. Everything here runs on
+ * idx_task; the radio side only queues what it hears for it. */
+#define CARRY_RING   4
+#define CARRY_IMG    "/idx/carry.bin"
+#define CARRY_ST     "/idx/carry.st"
+/* The rings the radio's task fills and idx_task drains, and the scratch the
+ * verdict needs: one block, claimed at boot on a LoRa board (PSRAM where
+ * there is some), so nothing of it sits in internal .bss -- the T-Deck's
+ * internal heap is what it runs short of (docs/esp32.md). */
+typedef struct {
+    struct { char w[XPRS_MAX_WIRE + 1]; int len; } held[CARRY_RING];
+    struct { volatile bool pending; char wire[XPRS_MAX_WIRE + 1]; int len; char bearer[12]; } zc;
+    /* What the target says back (results) and its XBLOB-L frames. */
+    struct { char w[XPRS_MAX_WIRE + 1]; int len; volatile bool used; } res[CARRY_RING];
+    struct { uint8_t f[256]; int len; volatile bool used; } frm[8];
+    char uw[XPRS_MAX_WIRE + 1], cw[XPRS_MAX_WIRE + 1];
+    uint8_t st[XCARRY_SNAP_MAX + 32];
+} carry_io_t;
+static carry_io_t *s_cio;
+static uint8_t s_heldcmd_w;
+static portMUX_TYPE s_carry_mux = portMUX_INITIALIZER_UNLOCKED;
+static xcarry_t *s_carry;
+static FILE *s_carry_f;
+static char s_carry_bearer[12], s_carry_zid[8], s_carry_target[16];
+static xprslora_mode_t s_carry_home;
+static bool s_carry_moved;
+
+static void ota_answer(const char *to, const char *bearer, const char *id,
+                       int code, const char *msg);
+static bool carry_active(void) { return s_carry && xcarry_busy(s_carry); }
+
+/* The radio's task: a foreign owner command we may be told to deliver, the
+ * zcarry itself, and the target's answers while we carry to it. All RAM. */
+static void carry_on_wire(const xprs_t *sp, const char *wire, int len, const char *bearer)
+{
+    if (!s_cio) return;
+    char type[16];
+    xprs_type(sp, type, sizeof type);
+    if (strcmp(type, "command") == 0) {
+        char cmd[16] = "", dst[16] = "";
+        if (!xprs_get_str(sp, "cmd", cmd, sizeof cmd)) return;
+        xprs_get_str(sp, "d", dst, sizeof dst);
+        if (strcmp(cmd, "zcarry") == 0) {
+            if (!dst[0] || !is_self(dst) || s_cio->zc.pending || len > XPRS_MAX_WIRE) return;
+            memcpy(s_cio->zc.wire, wire, (size_t)len); s_cio->zc.wire[len] = 0; s_cio->zc.len = len;
+            snprintf(s_cio->zc.bearer, sizeof s_cio->zc.bearer, "%s", bearer);
+            s_cio->zc.pending = true;
+            return;
+        }
+        if ((strcmp(cmd, "update") == 0 || strcmp(cmd, "zchan") == 0) && dst[0] && !is_self(dst) &&
+            xprs_get(sp, "sig", NULL) && !xprs_get(sp, "via", NULL) && len <= XPRS_MAX_WIRE) {
+            portENTER_CRITICAL(&s_carry_mux);
+            uint8_t w = s_heldcmd_w;
+            memcpy(s_cio->held[w].w, wire, (size_t)len); s_cio->held[w].w[len] = 0; s_cio->held[w].len = len;
+            s_heldcmd_w = (uint8_t)((w + 1) % CARRY_RING);
+            portEXIT_CRITICAL(&s_carry_mux);
+        }
+        return;
+    }
+    if (strcmp(type, "result") == 0 && carry_active()) {
+        char from[16] = "";
+        if (!xprs_get_str(sp, "f", from, sizeof from) || strcasecmp(from, s_carry_target) != 0) return;
+        portENTER_CRITICAL(&s_carry_mux);
+        for (int i = 0; i < CARRY_RING; i++) {
+            if (s_cio->res[i].used || len > XPRS_MAX_WIRE) continue;
+            memcpy(s_cio->res[i].w, wire, (size_t)len); s_cio->res[i].w[len] = 0;
+            s_cio->res[i].len = len; s_cio->res[i].used = true;
+            break;
+        }
+        portEXIT_CRITICAL(&s_carry_mux);
+    }
+}
+
+static void carry_on_blob(const uint8_t *f, int len, int rssi)
+{
+    (void)rssi;
+    if (!s_cio || !carry_active() || len <= 0 || len > 256) return;
+    portENTER_CRITICAL(&s_carry_mux);
+    for (int i = 0; i < 8; i++) {
+        if (s_cio->frm[i].used) continue;
+        memcpy(s_cio->frm[i].f, f, (size_t)len); s_cio->frm[i].len = len; s_cio->frm[i].used = true;
+        break;
+    }
+    portEXIT_CRITICAL(&s_carry_mux);
+}
+
+/* ── xcarry's world ── */
+static uint32_t cy_now_ms(void *c) { (void)c; return now_ms(); }
+static uint32_t cy_now_s(void *c) { (void)c; time_t t = time(NULL); return t > 1700000000 ? (uint32_t)t : 0; }
+static bool cy_wire(void *c, const char *w, int n) { (void)c; return xprslora_send(w, n); }
+static int  cy_frame(void *c, const uint8_t *f, int n)
+{
+    (void)c;
+    int rc = xprslora_send_blob(f, n);
+    return rc == 0 ? XBLOB_SEND_OK : rc == -2 ? XBLOB_SEND_BUSY : -1;
+}
+static uint32_t cy_air(void *c, int n) { (void)c; return xprslora_airtime_ms(n); }
+static uint32_t cy_free(void *c)
+{
+    (void)c;
+    xb_duty_report_t r; xprslora_duty(&r);
+    return r.budget_ms ? r.free_ms : 0xFFFFFFFFu;
+}
+static uint32_t cy_budget(void *c) { (void)c; xb_duty_report_t r; xprslora_duty(&r); return r.budget_ms; }
+static int cy_read(void *c, uint32_t off, uint8_t *dst, int cap)
+{
+    (void)c;
+    if (!s_carry_f || fseek(s_carry_f, (long)off, SEEK_SET) != 0) return -1;
+    return (int)fread(dst, 1, (size_t)cap, s_carry_f);
+}
+static bool cy_full(void *c) { (void)c; return true; }   /* the folder holds full images */
+static void cy_report(void *c, int code, const char *m)
+{
+    (void)c;
+    if (s_carry) ota_answer(s_carry->job.owner, s_carry_bearer, s_carry_zid, code, m);
+    ESP_LOGW(TAG, "carry: %d %s", code, m ? m : "");
+}
+static void cy_save(void *c, const void *st, int len)
+{
+    (void)c;
+    if (!st) {
+        remove(CARRY_ST);
+        if (s_carry_f && s_carry && !xcarry_busy(s_carry)) { fclose(s_carry_f); s_carry_f = NULL; remove(CARRY_IMG); }
+        return;
+    }
+    FILE *f = fopen(CARRY_ST, "wb");
+    if (!f) return;
+    fwrite(s_carry_zid, 1, sizeof s_carry_zid, f);
+    fwrite(s_carry_bearer, 1, sizeof s_carry_bearer, f);
+    fwrite(st, 1, (size_t)len, f);
+    fclose(f);
+}
+static void cy_chan(void *c, bool xprs)
+{
+    (void)c;
+    if (xprs) {
+        if (xprslora_mode() == XPRSLORA_MODE_XPRS) return;
+        s_carry_home = xprslora_mode();
+        s_carry_moved = xprslora_set_mode(XPRSLORA_MODE_XPRS) == ESP_OK;
+    } else if (s_carry_moved) {
+        xprslora_set_mode(s_carry_home);
+        s_carry_moved = false;
+    }
+}
+static const xcarry_ops_t k_carry_ops = {
+    NULL, cy_now_ms, cy_now_s, cy_wire, cy_frame, cy_air, cy_free, cy_budget,
+    cy_read, cy_full, cy_report, cy_save, cy_chan,
+};
+
+/* ── the folder errand's sink: /idx/carry.bin ── */
+static bool cy_approval_ok(const char *board, const char *ver, uint32_t size, const uint8_t sha[32], const char *sig85)
+{
+    uint8_t pub[32], digest[32], sig[XPRSSIG_LEN];
+    if (!xota_publisher_key(pub)) return false;
+    char hex[65], line[160];
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", sha[i]);
+    int n = snprintf(line, sizeof line, "xprsfw1 %s %s %lu %s", board, ver, (unsigned long)size, hex);
+    xprs_sha256((const uint8_t *)line, (size_t)n, digest);
+    return xprssig_b85_decode(sig85, strlen(sig85), sig, sizeof sig) == XPRSSIG_LEN &&
+           xprssig_verify(digest, sig, pub);
+}
+static bool ce_begin(const char *board, const char *version, size_t size, const uint8_t sha[32])
+{
+    if (!s_carry || size != s_carry->job.size || strcmp(version, s_carry->job.ver) != 0 ||
+        memcmp(sha, s_carry->job.sha, 32) != 0) return false;
+    /* A carrier never sends what it could not install by the same rule
+     * (11.8): the publisher's approval for THIS board, version and image. */
+    if (!cy_approval_ok(board, version, (uint32_t)size, sha, s_carry->job.sig85)) {
+        ESP_LOGW(TAG, "carry: the approval does not verify for %s %s", board, version);
+        return false;
+    }
+    if (s_carry_f) fclose(s_carry_f);
+    s_carry_f = fopen(CARRY_IMG, "w+b");
+    return s_carry_f != NULL;
+}
+static bool ce_write(const uint8_t *d, size_t n) { return s_carry_f && fwrite(d, 1, n, s_carry_f) == n; }
+static bool ce_finish(void)
+{
+    if (!s_carry_f || !s_carry) return false;
+    fflush(s_carry_f);
+    /* The whole file against the digest the owner signed. */
+    mbedtls_sha256_context h;
+    mbedtls_sha256_init(&h); mbedtls_sha256_starts(&h, 0);
+    uint8_t buf[512], sha[32];
+    fseek(s_carry_f, 0, SEEK_SET);
+    size_t got, total = 0;
+    while ((got = fread(buf, 1, sizeof buf, s_carry_f)) > 0) { mbedtls_sha256_update(&h, buf, got); total += got; }
+    mbedtls_sha256_finish(&h, sha); mbedtls_sha256_free(&h);
+    if (total != s_carry->job.size || memcmp(sha, s_carry->job.sha, 32) != 0) return false;
+    xcarry_image_ready(s_carry);
+    return true;
+}
+static void ce_abort(void) { if (s_carry_f) { fclose(s_carry_f); s_carry_f = NULL; } remove(CARRY_IMG); }
+static void ce_failed(const char *why) { if (s_carry) xcarry_fetch_failed(s_carry, 404, why); }
+static const xfw_errand_sink_t k_carry_sink = { ce_begin, ce_write, ce_finish, ce_abort, ce_failed };
+
+/* A held foreign command: by id, signed by [owner], for [to]. */
+static bool carry_held(const char *want_cmd, const char *id, const char *owner, const char *to,
+                       char *wire_out, xprs_t *out)
+{
+    for (int i = 0; i < CARRY_RING; i++) {
+        char w[XPRS_MAX_WIRE + 1]; int len;
+        portENTER_CRITICAL(&s_carry_mux);
+        len = s_cio->held[i].len; memcpy(w, s_cio->held[i].w, (size_t)len + 1);
+        portEXIT_CRITICAL(&s_carry_mux);
+        if (len <= 0) continue;
+        xprs_t p;
+        if (!xprs_parse(w, len, &p)) continue;
+        char cmd[16] = "", f[16] = "", d[16] = "", hid[8];
+        xprs_get_str(&p, "cmd", cmd, sizeof cmd);
+        xprs_get_str(&p, "f", f, sizeof f);
+        xprs_get_str(&p, "d", d, sizeof d);
+        if (strcmp(cmd, want_cmd) || strcasecmp(f, owner) || strcasecmp(d, to)) continue;
+        xprs_id(&p, hid);
+        if (id && id[0] && strcmp(hid, id) != 0) continue;
+        uint8_t pub[32];
+        if (!xauth_owner_key_of(f, pub) || !xprsid_verify(&p, pub)) continue;
+        char ts[24] = "";
+        xprs_get_str(&p, "ts", ts, sizeof ts);
+        uint32_t e = xauth_ts_epoch(ts), now = cy_now_s(NULL);
+        if (!e || !now || (now > e ? now - e : e - now) > XCARRY_WINDOW_S) continue;
+        memcpy(wire_out, w, (size_t)len + 1);
+        *out = p;
+        return true;
+    }
+    return false;
+}
+
+static bool unhex32(const char *h, uint8_t out[32])
+{
+    if (strlen(h) != 64) return false;
+    for (int i = 0; i < 32; i++) { unsigned v; if (sscanf(h + 2 * i, "%2x", &v) != 1) return false; out[i] = (uint8_t)v; }
+    return true;
+}
+
+static void carry_zcarry(void)
+{
+    xprs_t z;
+    char bearer[12];
+    snprintf(bearer, sizeof bearer, "%s", s_cio->zc.bearer);
+    bool ok = xprs_parse(s_cio->zc.wire, s_cio->zc.len, &z);
+    s_cio->zc.pending = false;
+    if (!ok) return;
+    char id[8] = "", from[16] = "";
+    int prev = 0;
+    xauth_verdict_t v = xauth_check(&z, s_call, id, from, &prev);
+    if (v == XAUTH_SILENT) return;
+    if (v == XAUTH_REPEAT) { ota_answer(from, bearer, id, prev, "repeat"); return; }
+    if (v == XAUTH_403) { ota_answer(from, bearer, id, 403, "not on the allow list"); return; }
+    if (v == XAUTH_408) { ota_answer(from, bearer, id, 408, NULL); return; }
+    if (v == XAUTH_429) { ota_answer(from, bearer, id, 429, "busy"); return; }
+    char to[16] = "", r[8] = "", brr[8] = "", src[8] = "", stop[4] = "", apv[72] = "";
+    xprs_get_str(&z, "to", to, sizeof to);
+    xprs_get_str(&z, "r", r, sizeof r);
+    xprs_get_str(&z, "bearer", brr, sizeof brr);
+    xprs_get_str(&z, "src", src, sizeof src);
+    xprs_get_str(&z, "stop", stop, sizeof stop);
+    xprs_get_str(&z, "apv", apv, sizeof apv);
+    int code = 202;
+    const char *m = NULL;
+    char mb[80];
+    if (stop[0] == '1') {
+        if (carry_active()) { xcarry_stop(s_carry, "stopped by the owner"); code = 200; m = "stopped"; }
+        else { code = 404; m = "nothing being carried"; }
+    } else if (!s_board->lora) { code = 501; m = "no LoRa on this station"; }
+    else if (carry_active()) {
+        snprintf(mb, sizeof mb, "already carrying %s to %s", s_carry->job.ver, s_carry->job.target);
+        code = 409; m = mb;
+    } else if (!to[0] || !r[0] || !brr[0]) { code = 400; m = "need to: r: bearer:"; }
+    else if (strcmp(brr, "lora") != 0) { code = 501; m = "this station carries over LoRa only"; }
+    else if (src[0] && strcmp(src, "folder") != 0) { code = 501; m = "src:held is not taken by this station yet"; }
+    else if (strlen(apv) != XPRSSIG_B85_LEN) { code = 400; m = "need apv: (the publisher's approval)"; }
+    else {
+        char *uw = s_cio->uw, *cw = s_cio->cw;
+        xprs_t up, cp;
+        char ver[24] = "", sz[16] = "", sha[72] = "", ts[24] = "";
+        if (!carry_held("update", r, from, to, uw, &up)) { code = 400; m = "no cmd:update for r:"; }
+        else {
+            xprs_get_str(&up, "ver", ver, sizeof ver);
+            xprs_get_str(&up, "size", sz, sizeof sz);
+            xprs_get_str(&up, "sha", sha, sizeof sha);
+            xprs_get_str(&up, "ts", ts, sizeof ts);
+            uint32_t size = (uint32_t)strtoul(sz, NULL, 10);
+            uint8_t shab[32];
+            if (!ver[0] || !size || !unhex32(sha, shab)) { code = 400; m = "the cmd:update lacks ver: size: sha:"; }
+            else if (size > XCARRY_MAX_IMAGE) { snprintf(mb, sizeof mb, "image too big for %s", to); code = 413; m = mb; }
+            else {
+                if (!s_carry) s_carry = xprs_big_calloc(1, sizeof *s_carry);
+                if (!s_carry) { code = 507; m = "no memory for a transfer"; }
+                else {
+                    xcarry_job_t job;
+                    memset(&job, 0, sizeof job);
+                    snprintf(job.owner, sizeof job.owner, "%s", from);
+                    snprintf(job.target, sizeof job.target, "%s", to);
+                    snprintf(job.update_id, sizeof job.update_id, "%s", r);
+                    snprintf(job.update_wire, sizeof job.update_wire, "%s", uw);
+                    job.update_ts = xauth_ts_epoch(ts);
+                    if (carry_held("zchan", NULL, from, to, cw, &cp)) {
+                        snprintf(job.chan_wire, sizeof job.chan_wire, "%s", cw);
+                        xprs_id(&cp, job.chan_id);
+                    }
+                    snprintf(job.ver, sizeof job.ver, "%s", ver);
+                    job.size = size;
+                    memcpy(job.sha, shab, 32);
+                    memcpy(job.sig85, apv, XPRSSIG_B85_LEN); job.sig85[XPRSSIG_B85_LEN] = 0;
+                    job.kind = XBLOB_KIND_FULL;
+                    job.psize = size;
+                    job.share_div = 2;
+                    snprintf(s_carry_bearer, sizeof s_carry_bearer, "%s", bearer);
+                    snprintf(s_carry_zid, sizeof s_carry_zid, "%s", id);
+                    snprintf(s_carry_target, sizeof s_carry_target, "%s", to);
+                    if (!xfw_errand(shab, &k_carry_sink)) { code = 409; m = "the firmware fetch is busy: ask again later"; }
+                    else {
+                        xprslora_set_blob_cb(carry_on_blob);
+                        xcarry_start(s_carry, &k_carry_ops, &job, true);   /* says 202 itself */
+                        xauth_remember(id, 202);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    xauth_remember(id, code);
+    ota_answer(from, bearer, id, code, m);
+}
+
+/* At boot, after /idx mounted: a transfer cut short by a restart goes on. */
+static void carry_resume(void)
+{
+    if (!s_cio) return;
+    FILE *f = fopen(CARRY_ST, "rb");
+    if (!f) return;
+    uint8_t *st = s_cio->st;
+    size_t n = 0;
+    if (fread(s_carry_zid, 1, sizeof s_carry_zid, f) == sizeof s_carry_zid &&
+        fread(s_carry_bearer, 1, sizeof s_carry_bearer, f) == sizeof s_carry_bearer)
+        n = fread(st, 1, sizeof s_cio->st, f);
+    fclose(f);
+    s_carry_zid[sizeof s_carry_zid - 1] = 0;
+    s_carry_bearer[sizeof s_carry_bearer - 1] = 0;
+    s_carry_f = fopen(CARRY_IMG, "rb");
+    if (!n || !s_carry_f || !(s_carry = xprs_big_calloc(1, sizeof *s_carry)) ||
+        !xcarry_resume(s_carry, &k_carry_ops, st, (int)n)) {
+        if (s_carry_f) { fclose(s_carry_f); s_carry_f = NULL; }
+        remove(CARRY_ST);
+        return;
+    }
+    snprintf(s_carry_target, sizeof s_carry_target, "%s", s_carry->job.target);
+    xprslora_set_blob_cb(carry_on_blob);
+    ESP_LOGW(TAG, "carry: resuming %s for %s", s_carry->job.ver, s_carry->job.target);
+}
+
+/* idx_task: the parked zcarry, what the target said, and a tick. */
+static void carry_poll(void)
+{
+    if (!s_cio) return;
+    if (s_cio->zc.pending) carry_zcarry();
+    if (!s_carry) return;
+    for (int i = 0; i < CARRY_RING; i++) {
+        if (!s_cio->res[i].used) continue;
+        xprs_t p;
+        char w[XPRS_MAX_WIRE + 1];
+        int len = s_cio->res[i].len;
+        memcpy(w, s_cio->res[i].w, (size_t)len + 1);
+        s_cio->res[i].used = false;
+        if (!xprs_parse(w, len, &p)) continue;
+        char r[8] = "", code[8] = "", m[160] = "";
+        xprs_get_str(&p, "r", r, sizeof r);
+        xprs_get_str(&p, "code", code, sizeof code);
+        xprs_get_str(&p, "m", m, sizeof m);
+        xcarry_on_result(s_carry, r, atoi(code), m);
+    }
+    for (int i = 0; i < 8; i++) {
+        if (!s_cio->frm[i].used) continue;
+        uint8_t f[256];
+        int len = s_cio->frm[i].len;
+        memcpy(f, s_cio->frm[i].f, (size_t)len);
+        s_cio->frm[i].used = false;
+        xcarry_on_frame(s_carry, f, len);
+    }
+    xcarry_tick(s_carry);
+}
+
+/* For /api/status: what is being carried, one object. */
+static int carry_status_json(char *out, size_t cap)
+{
+    if (!s_carry || s_carry->phase == XCP_IDLE) return snprintf(out, cap, "\"carry\":null");
+    uint32_t d = 0, t = 0, air = 0, share = 0;
+    xcarry_progress(s_carry, &d, &t, &air, &share);
+    static const char *ph[] = { "idle", "fetch", "chan", "offer", "lane", "text", "query", "blob", "done", "failed" };
+    char m[100];
+    snprintf(m, sizeof m, "%s", s_carry->final_m);
+    for (char *p = m; *p; p++) if (*p == '"' || *p == '\\') *p = '\'';
+    return snprintf(out, cap, "\"carry\":{\"to\":\"%s\",\"ver\":\"%s\",\"phase\":\"%s\",\"done\":%lu,"
+                    "\"of\":%lu,\"air_s\":%lu,\"share_s\":%lu,\"code\":%d,\"m\":\"%s\"}",
+                    s_carry->job.target, s_carry->job.ver, ph[s_carry->phase], (unsigned long)d,
+                    (unsigned long)t, (unsigned long)(air / 1000),
+                    (unsigned long)(share == 0xFFFFFFFFu ? 0 : share / 1000), s_carry->final_code, m);
+}
+
 /* A cmd:update waiting for the task that may afford to verify it. */
 static struct {
     char wire[XPRSIDX_WIRE_MAX + 1];
@@ -3244,6 +3651,10 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
         s_upd.pending = true;
         ESP_LOGW(TAG, "cmd:update parked from %s", bearer);
     } while (0);
+
+    /* A carrier's: cmd:zcarry for us, the foreign commands it may be told
+     * to deliver, and its target's answers (docs/update-carriers.md). */
+    carry_on_wire(&sp, wire, len, bearer);
 
     /* The diagnostics asks (cmd:zdiag/zcore/zlog, xprs_diag): parked the
      * same way, verified and answered on idx_task. */
@@ -9517,6 +9928,10 @@ static void idx_task(void *arg)
      * where there is one, the internal flash where there is not. */
     xst_chat_load("/idx/chat.bin");
     esp_task_wdt_add(NULL);   /* a wedged storage task becomes a logged reboot */
+    /* A carrier's working memory (LoRa boards only), and a firmware being
+     * carried to another station when we restarted. */
+    if (s_board->lora && !s_cio) s_cio = xprs_big_calloc(1, sizeof *s_cio);
+    if (!s_idx_none) carry_resume();
 
     uint32_t last_announce_s = 0;
     uint32_t last_life_save_s = 0;
@@ -10325,6 +10740,9 @@ no_announce:
         /* An install, if one was asked for: minutes of flash work on the
          * task that already owns the card. */
         xota_poll();
+        /* A firmware carried for another station: verdicts, the target's
+         * answers, and the paced transfer itself. */
+        carry_poll();
         /* And the unattended one: the publisher's folder, over Reticulum
          * (docs/plan-firmware-folders.md). Same task, same reasons. */
         xfw_poll();
@@ -11313,6 +11731,11 @@ static int api_status_json(char *buf, size_t cap)
         for (char *c = st; *c; c++) if (*c == '"' || *c == '\\') *c = '\'';
         n += snprintf(buf + n, cap - (size_t)n, ",\"fwfetch\":\"%s\",\"storage\":\"%s\"",
                       st, s_card_mounted ? "card" : "flash");
+    }
+    if (n > 0 && (size_t)n + 2 < cap) {
+        buf[n++] = ',';
+        int m = carry_status_json(buf + n, cap - (size_t)n);
+        if (m > 0 && (size_t)m < cap - (size_t)n) n += m; else buf[--n] = 0;
     }
     if (n > 0 && (size_t)n + 1 < cap) {
         buf[n++] = ',';

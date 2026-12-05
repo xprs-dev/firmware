@@ -1731,6 +1731,29 @@ seconds and the feeds mean it no longer has to finish to keep the board alive.
 Treat a reboot in this mode as a live lead rather than a known quantity, and
 read `starved` first.
 
+### Firmware over XPRS LoRa, through a carrier (2026-12-05)
+
+A station out of Bluetooth range is updated through another of its owner's
+stations over XPRS LoRa (docs/update-carriers.md). On the air that is:
+
+- the target's own signed `cmd:update`, aired by the carrier as its first hop
+  (no `via:`), and `cmd:zchan lora:xprs until:` before it when the target
+  must move from Meshtastic's channel to ours for the transfer;
+- then **XBLOB-L**: binary frames, byte 0 = `0x42` (never XPRS text, which
+  starts `t:` = 0x74), a 4-byte session tag, 240-byte blocks in a 248-byte
+  frame (~0.39 s at SF7/125 kHz); or, for a target with the old receiver,
+  `cmd:zfw` text chunks (128 bytes in 160 base85 characters).
+
+Both go through the bearer's ledger, and the transfer itself spends at most
+half the hour's budget on XPRS LoRa (a quarter on another network's channel),
+so a carrier keeps answering and beaconing while it carries. A 150 KB image is
+~250 s of airtime: about an hour of clock at half of the 10 % band, most of
+it waiting. On the ESP32 the binary frames go out through
+`xprslora_send_blob()` and come in through `xprslora_set_blob_cb()`, in
+`xprs` mode only; the P1-Pro moves live to XPRS LoRa for a lease and back to
+its configured channel at `until:`, after 10 minutes without a transfer
+frame, or at a reboot.
+
 ## 15. Lessons learned
 
 Each of these cost at least one wrong turn on 2026-09-19. Read them before

@@ -140,8 +140,19 @@ session is filled by XBLOB (`docs/ble5-gatt.md`), gated on the session's sha.
 full: direct bearer or Reticulum, allow-list, 300 s window):
 
 ```
-t:command f:<owner> d:<carrier> ts:<now> cmd:zcarry to:<target> r:<id of the target's cmd:update> bearer:lora|ble src:folder|held sig:<60>
+t:command f:<owner> d:<carrier> ts:<now> cmd:zcarry to:<target> r:<id of the target's cmd:update> bearer:lora|ble src:folder|held apv:<60> sig:<60>
 ```
+
+`apv:` is the publisher's approval of the image, the 60-character signature
+over `xprsfw1 <board> <ver> <size> <sha256>` that the target checks before it
+installs (2.1). The release publishes it beside each image
+(`docs/firmware.json`, `members[].approval`, made by
+`tools/scripts/publish_folder.py`); the phone copies it into the z-command.
+The folder's own `t:file` descriptions are signed by the same key but sign a
+different line, and the nRF52 receiver checks this one. The carrier verifies
+`apv:` with its pinned `fwkey` against the board and version the folder's
+description names, before it airs a byte. (`stop:1` with `to:` ends a
+transfer; the carrier answers 200 `stopped`.)
 
 followed, on the same lane, by the target's own signed `cmd:update`
 (section 2.1), **verbatim**. `r:` names it by its section-5 identifier, so the
@@ -158,6 +169,12 @@ is `r:`; the image hashes to its `sha:` and is `size:` bytes; the approval
 verifies with the carrier's own pinned `fwkey` for the **target's** board
 and `ver:`. A carrier never sends an image it could not install itself by
 the same rule (11.8, "a station accepts an image, never a source").
+
+**Which lane.** A target that speaks XBLOB-L says so: right after its 202 to
+the `cmd:update` it sends XBLOB `START` with the session tag on XPRS LoRa.
+A carrier that hears it serves XBLOB-L (manifest version 2); one that hears
+nothing within **30 s** sends `cmd:zfw` text. No new word in the 202 is
+needed, and an old target is never offered a lane it cannot read.
 
 **It delivers the command now or never.** The carrier airs the target's
 `cmd:update` unchanged, without `via:`, as its own transmission, within the
@@ -264,8 +281,21 @@ frames carry bytes; a frame whose byte 0 is `0x42` is XBLOB, never XPRS text
   (+ `idx u16` on `BLOCK`), so **block size 240** as on GATT.
 - **No credit ACKs, no blast:** the carrier sends blocks at the ledger's pace;
   the receiver sends `NEED` (bitmap) on `DONE`, and on its own after
-  **60 s** of silence; control frames are retried up to 12 rounds with
-  **20 s** spacing (not 750 ms).
+  **60 s** of silence, **doubling to 10 min** while nothing new arrives;
+  the sender retries `DONE` or its manifest pass every **20 s**, up to 12
+  rounds, any answer from the receiver resetting the count.
+- **The receiver does not give up by rounds on LoRa.** A carrier waits out its
+  airtime share for most of an hour, which from the target looks exactly like
+  loss; the target keeps the session open for **6 hours** of silence instead
+  (`update.cpp`), and any progress resets its back-off. (Measured in
+  `test_xcarry_host`: a 150 KB image at half of the 10 % hour takes about an
+  hour of clock, most of it waiting.)
+- **A NEED too big for one frame** (more than ~1,950 blocks' worth of bitmap)
+  carries the first blocks only; the sender takes what it could not carry as
+  still needed.
+- **A repeated manifest** (a carrier that restarted) is answered with `NEED`
+  by a receiver that already holds blocks, so a resumed transfer goes on
+  where it stopped.
 - **Manifest version 2:** `ver u8 = 2` adds `kind u8` (0 full, 1 delta),
   `base_sha[8]` (first 8 bytes of the sha256 of the image the delta was made
   against) and `payload_size u32` (bytes actually sent). `sha256` and `size`
@@ -279,8 +309,10 @@ pacing callback and the tag).
 ### 2.5 Delta and compression
 
 **Format: detools sequential patch, heatshrink-compressed** (detools' C
-library: streaming, no `malloc`, a few KB of RAM; heatshrink window 8,
-lookahead 4 → under 1 KB). Chosen over bsdiff (needs the whole new image in
+library, vendored as `common/xprs_detools`: streaming, no `malloc`, 720 bytes
+of state; heatshrink **window 8, lookahead 7**, detools' own defaults and the
+decoder's static configuration: `detools create_patch -c heatshrink -t
+sequential from.bin to.bin patch`). Chosen over bsdiff (needs the whole new image in
 RAM) and in-place patches (no rollback copy left).
 
 **nRF52 target:** the patch is received into the **BACKUP** slot (its old
@@ -397,6 +429,28 @@ transfer as section 2.3 says.
 | airtime runs out | the carrier's ledger | `429` with the time of the next block; the transfer continues |
 
 ---
+
+## 2.10 What is built (firmware, 2026-12-05)
+
+| piece | where | state |
+|---|---|---|
+| XBLOB-L lane (tag, no credits, v2 manifest, back-off) | `common/xprs_blob` | done, `test_xblob_host.sh` |
+| detools + heatshrink apply | `common/xprs_detools` | done, `test_detools_host.sh` (a real patch from Python detools, applied in 240-byte pieces) |
+| carrier state machine (zchan, offer, lane, text, blob, pacing, 502/504/408/429, FAIL base → full, resume) | `common/xprs_carrier` | done, `test_xcarry_host.sh` |
+| folder errand: another board's image by digest | `common/xprs_fwfetch` (`xfw_errand`) | done, `test_xfw_host.sh` |
+| ESP32 carrier (`cmd:zcarry`, held commands, `/idx/carry.bin`, resume, `/api/status` `carry`) | `common/xprs_app` | built; `bearer:lora`, `src:folder` only |
+| raw XBLOB-L on the ESP32 LoRa bearer | `common/xprs_bearer_lora` (`xprslora_send_blob`, `xprslora_set_blob_cb`) | built, `xprs` mode only |
+| nRF52 receiver: XBLOB-L after a LoRa 202, delta into BACKUP + apply, `cmd:zchan` lease, 6 h LoRa idle | `common/xprs_nrf52/update.cpp`, P1-Pro `main.cpp` | built on CI; T1000-E keeps the text lane (no lease, no XBLOB-L wiring yet) |
+| nRF52 images in CI and releases (`firmware.bin` `.hex` `.uf2` `.zip`, approval) | `build.yml`, `release.yml`, `collect_prebuilt.py`, `publish_folder.py` | done |
+
+**Not yet:** `src:held` and `bearer:ble` on an ESP32 carrier (it needs a GATT
+XBLOB receiver of its own); the ESP32 *target* over LoRa (2.6); the nRF52
+block bitmap kept across a target reboot (LittleFS cannot be written from the
+update path while the SoftDevice runs, see `update.cpp`; a rebooted target
+starts the session again); deltas published by the release (the folder holds
+full images; a carrier sends `kind 0`); compressed full images (`kind 2`).
+A result heard from the target is taken unverified by the carrier: a forged
+one can only end a transfer early, never install anything.
 
 ## 3. Tests, on the bench, before the roof
 

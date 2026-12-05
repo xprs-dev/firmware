@@ -363,6 +363,7 @@ static sx1262_handle_t s_radio;
 static SemaphoreHandle_t s_mutex;      /* several tasks air on one radio */
 static SemaphoreHandle_t s_mt_mutex;   /* the bridge's state; recursive */
 static xprslora_rx_cb_t s_rx_cb;
+static xprslora_blob_cb_t s_blob_cb;
 
 /* The bridge's state, and the buffers the radio path needs. One heap block
  * claimed at start (PSRAM where the board has it); the SPI buffers below
@@ -1040,7 +1041,11 @@ static void lr_drain(void *ctx)
         } else if (got == ESP_OK && info.len > 0 &&
                    s_def->net == LR_NET_NONE) {
             /* `xprs` mode: the frame is the wire, or it is not ours. */
-            if (xprs_looks_like(s_rxbuf, info.len) && info.len <= XB_WIRE_MAX) {
+            if (s_blob_cb && info.len >= 2 && s_rxbuf[0] == 0x42 &&
+                s_rxbuf[1] >= 0x01 && s_rxbuf[1] <= 0x0C) {
+                /* XBLOB-L: a transfer's frame, not XPRS text. */
+                s_blob_cb(s_rxbuf, info.len, info.rssi);
+            } else if (xprs_looks_like(s_rxbuf, info.len) && info.len <= XB_WIRE_MAX) {
                 memcpy(s_wire, s_rxbuf, info.len);
                 s_wire[info.len] = 0;
                 ESP_LOGI(TAG, "RX %u bytes at %d dBm SNR %d: %.48s",
@@ -2189,6 +2194,25 @@ int xprslora_survey_json(char *buf, size_t cap)
     }
     if (n > 0 && (size_t)n < cap) n += snprintf(buf + n, cap - (size_t)n, "}}");
     return n;
+}
+
+void xprslora_set_blob_cb(xprslora_blob_cb_t cb) { s_blob_cb = cb; }
+
+int xprslora_send_blob(const uint8_t *frame, int len)
+{
+    if (!s_radio || !s_lora || !frame || len <= 0 || len > 255) return -1;
+    if (s_def->net != LR_NET_NONE || s_survey.active) return -1;   /* `xprs` mode only */
+    int rc = -2;
+    lr_lock(NULL);
+    if (!sx1262_tx_active(s_radio) && !lr_channel_busy()) {
+        uint32_t ms = xb_lora_airtime_ms(&s_air, len);
+        if (xb_spend(s_lora, ms, false) && lr_start(frame, len)) rc = 0;
+        else lr_listen();
+    } else if (!sx1262_tx_active(s_radio)) {
+        lr_listen();
+    }
+    lr_unlock(NULL);
+    return rc;
 }
 
 void xprslora_set_rx_cb(xprslora_rx_cb_t cb)

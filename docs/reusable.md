@@ -550,3 +550,24 @@ reuse potential.
 - **A new owner switch is a z-command with `zd:` items** (`cmd:zbearers`,
   `zapi_bearers`): one `xdiag_cfg_t` hook, answered in the same items it was
   asked with, `409` + `force=1` for anything that cuts the asker's own link.
+
+## Moving a firmware image to another station (docs/update-carriers.md, 2026-12-05)
+
+- `common/xprs_blob` is ONE implementation for both lanes: GATT
+  (`xblob_*_start`, unchanged wire) and LoRa (`xblob_*_start_lane(...,
+  XBLOB_LANE_LORA, ...)`: 4-byte session tag, no credits, paced by the
+  sender's ledger through `XBLOB_SEND_BUSY`, manifest version 2 for a delta).
+  A new bulk transfer on any bearer is another lane here, not another
+  protocol.
+- `common/xprs_carrier` (`xcarry_*`) is pure logic with a host test: a
+  station that delivers a signed update for its owner. Bind `xcarry_ops_t`
+  to the bearer and storage; never put radio or file code in it.
+- `xfw_errand()` (`common/xprs_fwfetch`) fetches another board's image by
+  digest through the same folder, key and holders as the station's own
+  update -- reuse it for anything that needs a published image without
+  installing it.
+- `common/xprs_detools` is vendored detools (BSD-2) with XPRS's config (no
+  file I/O, no LZMA/CRLE; heatshrink 8/7). Patches are made with the Python
+  `detools create_patch -c heatshrink -t sequential`.
+- `xprslora_send_blob()` / `xprslora_set_blob_cb()` are the ESP32 LoRa
+  bearer's door for binary frames (XPRS LoRa mode only, same ledger).
