@@ -1,0 +1,23 @@
+{
+  "name": "XPRS SenseCAP Solar Node P1-Pro",
+  "version": "0.7.1",
+  "family": "nrf52",
+  "app_base": 159744,
+  "builds": [
+    {
+      "chipFamily": "nRF52840",
+      "parts": [
+        {
+          "path": "firmware.bin",
+          "offset": 159744
+        }
+      ]
+    }
+  ],
+  "files": [
+    "firmware.uf2",
+    "firmware.bin",
+    "firmware.hex",
+    "firmware.zip"
+  ]
+}
