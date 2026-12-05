@@ -2,9 +2,9 @@
 #
 # The UF2 is what a person copies onto the card's boot drive (family
 # 0xADA52840, application at 0x27000 above SoftDevice S140 7.x). The gate is
-# the OTA's: update.cpp copies images through three 256 KB slots, so an image
-# that outgrows one installs by cable and never again over the air. 240 KB
-# leaves a margin for the next change to notice before it is too late.
+# the OTA's: update.cpp runs the image from a 304 KB application slot with
+# compressed staging and rollback slots above it, so an image that outgrows
+# it installs by cable and never again over the air.
 Import("env")
 import os, subprocess, sys
 
