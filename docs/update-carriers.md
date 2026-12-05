@@ -349,6 +349,39 @@ touched: the callsign and keys survive, as the 2026-09-05 cable flash showed.
 **Fallback (desktop):** double-tap reset shows the UF2 drive; the page offers
 the `.uf2` to drag onto it.
 
+### 2.8.1 What the phone reads from the publisher's folder
+
+The app (core `XprsFwUpdate`, `xfwParseFolder`) reads `docs/firmware.json`,
+the same signed folder the stations follow, and picks the member for the
+board and channel. Each member already carries `board`, `version`,
+`sha256`, `size`, `url`. For a board that checks the `xprsfw1` approval
+itself (the nRF52 stations: `update.cpp`, `cmd:zfwsig` / the XBLOB manifest)
+the release must add, per member:
+
+| field | what |
+|---|---|
+| `approval` | the publisher's 60-character signature over `xprsfw1 <board> <version> <size> <sha256>` (11.8); the phone sends it as `cmd:zfwsig` or in the manifest and cannot make it itself |
+| `zip` | URL of the Adafruit serial-DFU package (`firmware.zip`) |
+| `uf2` | URL of the `.uf2` drag-and-drop fallback |
+
+Without `approval` the phone refuses to send to an nRF52 board ("the folder
+carries no approval for <board> <version> yet"); a carrier with
+`src:folder` checks the approval itself. The cable path fetches
+`models/<board>/prebuilt/firmware.zip` beside the board's `manifest.json`
+(`FlashCatalog`), with `flash_port: nrf52-dfu` in `docs/boards.json`.
+
+**The order on the carrier's lane** (core `XfwCarry`): the signed
+`cmd:zcarry` first, then the target's signed `cmd:update` verbatim (the
+packet whose identifier is `r:`), then — only when the owner says the target
+knows the lease — the signed `cmd:zchan` for the target, also verbatim. The
+carrier keeps the `cmd:zchan` addressed to `to:` and airs it before the
+transfer as section 2.3 says.
+
+**The app's verbs** (`apps/hal/xprs_wasm_hal.h`): `hal_fwup_start`
+(`{"target","board","ver","channel","via":"ble"|"carrier","carrier",
+"bearer","lease","resume"}`), `hal_fwup_cancel`, `hal_fwup_state`, event
+`core.fwup`. The Devices wapp's Firmware page (1.5.0) offers the roads.
+
 ### 2.9 Failure, rollback, resume — the whole picture
 
 | what fails | who notices | what happens |
