@@ -1132,8 +1132,8 @@
       "flash_port": "nrf52-dfu",
       "usb": {
         "vid": 10374,
-        "pid_app": 32837,
-        "pid_bootloader": 69,
+        "pid_app": 32836,
+        "pid_bootloader": 68,
         "vids_also": [
           9114
         ]
