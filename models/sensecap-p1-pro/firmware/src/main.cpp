@@ -793,6 +793,55 @@ static void air_identity(void)
     if (s_ble_up)   xb_send(&s_ble, wire, n);
 }
 
+/* THE PRESENCE WINDOW. A phone dials only an address it has seen in a
+ * connectable presence advert ([0x3E, device id, callsign] in a legacy
+ * ADV_IND, what every phone and ESP32 station airs), because a beacon can
+ * be re-aired from somebody else's address. This chip has one advertising
+ * set and it carries the XPRS beacon plane, so the set is lent to that
+ * advert for PRESENCE_MS every PRESENCE_EVERY_MS (ble5-gatt.md, "a
+ * connectable window offered periodically"). Without it the owner's phone
+ * cannot open the 1:1 link a firmware update over Bluetooth needs. */
+#define PRESENCE_EVERY_MS 15000u
+#define PRESENCE_MS        1500u
+static tn_adv_cfg_t s_adv_cfg;              /* the beacon set, as configured */
+static uint8_t  s_last_ad[TN_ADV_DATA_MAX]; /* what the beacon set says now */
+static size_t   s_last_ad_len;
+static uint32_t s_presence_until, s_presence_next;
+static bool     s_blob_active;              /* an image is coming over XBLOB */
+
+static void presence_tick(uint32_t now)
+{
+    if (!s_ble_up) return;
+    if (s_presence_until) {
+        if ((int32_t)(now - s_presence_until) < 0) return;
+        s_presence_until = 0;
+        tn_adv_configure(&s_adv_cfg);
+        /* A link taken in the window holds the set; the next wire aired
+         * after it closes brings the beacon back. */
+        if (!tn_gatt_connected() && s_last_ad_len) tn_adv_set_data(s_last_ad, s_last_ad_len);
+        return;
+    }
+    if ((int32_t)(now - s_presence_next) < 0 || tn_gatt_connected() || s_blob_active) return;
+    s_presence_next = now + PRESENCE_EVERY_MS;
+    const char *call = nst_call();
+    int cl = (int)strlen(call);
+    if (cl > 10) cl = 10;
+    uint8_t ad[31];
+    int i = 0;
+    ad[i++] = 2; ad[i++] = 0x01; ad[i++] = 0x06;          /* flags: LE general, no BR/EDR */
+    ad[i++] = (uint8_t)(5 + cl); ad[i++] = 0xFF;
+    ad[i++] = BLE_COMPANY_LO; ad[i++] = BLE_COMPANY_HI;
+    ad[i++] = BLE_MARKER;
+    ad[i++] = (uint8_t)(NRF_FICR->DEVICEADDR[0] % 15u + 1u);   /* device id 1..15 */
+    memcpy(ad + i, call, (size_t)cl); i += cl;
+    tn_adv_cfg_t c = s_adv_cfg;
+    c.props = TN_ADV_PROP_CONNECTABLE | TN_ADV_PROP_SCANNABLE | TN_ADV_PROP_LEGACY;
+    c.itvl_min = c.itvl_max = 0x00A0;                      /* 100 ms */
+    tn_adv_configure(&c);
+    if (tn_adv_set_data(ad, (size_t)i) == TN_OK) s_presence_until = now + PRESENCE_MS;
+    else { tn_adv_configure(&s_adv_cfg); if (s_last_ad_len) tn_adv_set_data(s_last_ad, s_last_ad_len); }
+}
+
 static bool ble_air(void *ctx, const char *wire, int len)
 {
     (void)ctx;
@@ -804,6 +853,11 @@ static bool ble_air(void *ctx, const char *wire, int len)
     ad[i++] = BLE_COMPANY_LO; ad[i++] = BLE_COMPANY_HI;
     ad[i++] = BLE_MARKER;     ad[i++] = BLE_SUB_XPRS;
     memcpy(ad + i, wire, len); i += len;
+    /* Kept, so the end of a presence window puts the newest wire back; in
+     * the window it waits there (the bearer has already let it go). */
+    memcpy(s_last_ad, ad, (size_t)i);
+    s_last_ad_len = (size_t)i;
+    if (s_presence_until) return true;
     if (tn_adv_set_data(ad, (size_t)i) != TN_OK) return false;
     Serial.printf("ble: aired %dB %.*s\n", len, len > 60 ? 60 : len, wire);
     led_blip(P1_LED_MESH, 20);
@@ -882,7 +936,6 @@ static void gatt_reply(const char *wire, int len)
  * the base85 cmd:zfw text lane, which stays as the fallback. */
 static int p1_scan_on(void);
 static xblob_t s_blob;
-static bool    s_blob_active;
 
 static int blob_send(void *c, const uint8_t *f, int n)
 {
@@ -976,6 +1029,8 @@ static void ble_begin(void)
         .primary_phy = TN_PHY_1M, .secondary_phy = TN_PHY_1M, .sid = 0,
     };
     tn_adv_configure(&adv);
+    s_adv_cfg = adv;
+    s_presence_next = millis() + 5000;      /* the first window soon after boot */
     s_ble_err = p1_scan_on();
     if (s_ble_err != TN_OK) return;
     s_ble_up = true;
@@ -1235,7 +1290,7 @@ static void bearers_flush(uint32_t ms)
 {
     for (uint32_t t0 = millis(); millis() - t0 < ms; ) {
         xb_tick(&s_lora, millis());
-        if (s_ble_up) { tn_gatt_pump(); xb_tick(&s_ble, millis()); }
+        if (s_ble_up) { tn_gatt_pump(); presence_tick(millis()); xb_tick(&s_ble, millis()); }
         delay(5);
     }
 }
@@ -1423,7 +1478,7 @@ static void station_loop(void)
 
     xb_tick(&s_lora, millis());
     if (s_mesh_on) { mt_mesh_tick(&s_mesh, millis()); mesh_drain(); }
-    if (s_ble_up) { tn_gatt_pump(); xb_tick(&s_ble, millis()); }
+    if (s_ble_up) { tn_gatt_pump(); presence_tick(millis()); xb_tick(&s_ble, millis()); }
     if (s_blob_active) {
         xblob_tick(&s_blob, millis());
         static uint32_t next_bp;

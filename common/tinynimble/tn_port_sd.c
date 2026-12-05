@@ -239,15 +239,21 @@ static uint32_t adv_apply(const uint8_t *ad, size_t len)
     };
     ble_gap_adv_params_t p;
     memset(&p, 0, sizeof p);
-    p.properties.type = (s_adv.props & TN_ADV_PROP_CONNECTABLE)
+    /* TN_ADV_PROP_LEGACY: a plain ADV_IND (connectable, scannable), the
+     * 31-byte advert a phone's legacy scan hears -- the presence window a
+     * one-set station lends its set to now and then (ble5-gatt.md). */
+    bool legacy = (s_adv.props & TN_ADV_PROP_LEGACY) != 0;
+    if (legacy && len > 31) return NRF_ERROR_INVALID_LENGTH;
+    p.properties.type = legacy ? BLE_GAP_ADV_TYPE_CONNECTABLE_SCANNABLE_UNDIRECTED
+        : (s_adv.props & TN_ADV_PROP_CONNECTABLE)
         ? BLE_GAP_ADV_TYPE_EXTENDED_CONNECTABLE_NONSCANNABLE_UNDIRECTED
         : BLE_GAP_ADV_TYPE_EXTENDED_NONCONNECTABLE_NONSCANNABLE_UNDIRECTED;
     p.interval      = s_adv.itvl_min ? s_adv.itvl_min : 0x100;
     p.duration      = BLE_GAP_ADV_TIMEOUT_GENERAL_UNLIMITED;
     p.filter_policy = BLE_GAP_ADV_FP_ANY;
     p.primary_phy   = BLE_GAP_PHY_1MBPS;
-    p.secondary_phy = BLE_GAP_PHY_1MBPS;
-    p.set_id        = s_adv.sid;
+    p.secondary_phy = legacy ? BLE_GAP_PHY_AUTO : BLE_GAP_PHY_1MBPS;
+    p.set_id        = legacy ? 0 : s_adv.sid;
     return sd_ble_gap_adv_set_configure(&s_adv_handle, &data, &p);
 }
 
