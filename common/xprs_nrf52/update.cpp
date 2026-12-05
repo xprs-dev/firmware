@@ -920,10 +920,4 @@ void xfw_progress(uint32_t *got, uint32_t *of)
 {
     *got = s_ses.open ? s_ses.got : 0;
     *of  = s_ses.open ? s_ses.nchunks : 0;
-}const char *xfw_version(void) { return XPRS_FW_VERSION; }
-bool xfw_probation(void) { return s_probation && !s_proved; }
-void xfw_progress(uint32_t *got, uint32_t *of)
-{
-    *got = s_ses.open ? s_ses.got : 0;
-    *of  = s_ses.open ? s_ses.nchunks : 0;
 }
