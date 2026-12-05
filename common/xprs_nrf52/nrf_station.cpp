@@ -465,3 +465,31 @@ int nst_time_field(char *out, int cap)
     return snprintf(out, (size_t)cap, "epoch:%lu.%lu",
                     (unsigned long)s_boot_epoch, (unsigned long)(millis() / 1000));
 }
+
+int nst_policy_wire(char *out, int cap, const char *to)
+{
+    char owners[64] = "", tf[32];
+    int on = 0;
+    /* ownN is the owner's npub (xprs_auth.c); ownNc, when set, the callsign
+     * that goes with it, as the ESP32 keeps them. Without it the callsign is
+     * the phone's own derivation, X1 and four key characters (section 3). */
+    for (int i = 1; i <= 4; i++) {
+        char key[8], call[12];
+        snprintf(key, sizeof key, "own%d", i);
+        const char *npub = xcfg_get(key, "");
+        if (!npub || strncmp(npub, "npub1", 5) || strlen(npub) < 9) continue;
+        snprintf(key, sizeof key, "own%dc", i);
+        const char *c = xcfg_get(key, "");
+        if (c && c[0]) snprintf(call, sizeof call, "%s", c);
+        else {
+            snprintf(call, sizeof call, "X1%.4s", npub + 5);
+            for (char *x = call; *x; x++) if (*x >= 'a' && *x <= 'z') *x -= 32;
+        }
+        on += snprintf(owners + on, sizeof owners - (size_t)on, "%s%s", on ? "," : "", call);
+        if (on >= (int)sizeof owners - 1) break;
+    }
+    nst_time_field(tf, sizeof tf);
+    int n = snprintf(out, (size_t)cap, "t:observation f:%s d:%s %s s:policy owner:%s use:all first:none serve:relay",
+                     nst_call(), to, tf, owners[0] ? owners : "none");
+    return n > 0 && n < cap ? n : 0;
+}

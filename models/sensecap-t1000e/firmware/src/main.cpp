@@ -784,28 +784,7 @@ static bool answer_request(xb_t *b, const char *wire, int len)
     nst_time_field(tf, sizeof tf);
     int n = 0;
     if (strstr(q, "policy")) {
-        char owners[64] = "";
-        int on = 0;
-        /* ownN is the owner's npub (xprs_auth.c); ownNc, when set, the
-         * callsign that goes with it, as the ESP32 keeps them. Without it the
-         * callsign is the phone's own derivation, X1 and four key characters
-         * (section 3). */
-        for (int i = 1; i <= 4; i++) {
-            char key[8], call[12];
-            snprintf(key, sizeof key, "own%d", i);
-            const char *npub = xcfg_get(key, "");
-            if (!npub || strncmp(npub, "npub1", 5) || strlen(npub) < 9) continue;
-            snprintf(key, sizeof key, "own%dc", i);
-            const char *c = xcfg_get(key, "");
-            if (c && c[0]) snprintf(call, sizeof call, "%s", c);
-            else {
-                snprintf(call, sizeof call, "X1%.4s", npub + 5);
-                for (char *x = call; *x; x++) if (*x >= 'a' && *x <= 'z') *x -= 32;
-            }
-            on += snprintf(owners + on, sizeof owners - (size_t)on, "%s%s", on ? "," : "", call);
-        }
-        n = snprintf(out, sizeof out, "t:observation f:%s d:%s %s s:policy owner:%s use:all first:none serve:relay",
-                     nst_call(), f, tf, owners[0] ? owners : "none");
+        n = nst_policy_wire(out, (int)sizeof out, f);
     } else if (strstr(q, "pos") || strstr(q, "temp") || strstr(q, "batt")) {
         char r[96];
         int rn = readings(r, sizeof r, false);

@@ -429,12 +429,33 @@ static bool command_for_us(xb_t *b, const char *wire, int len)
     return true;
 }
 
+/* A t:request addressed to us. q:policy (XPRS.md 25.9) is the one a P1
+ * answers: who owns it, so a phone lists it and its owner can administer
+ * and update it. Asked by name only, so a neighbour's broadcast costs no air. */
+static bool answer_request(xb_t *b, const char *wire, int len)
+{
+    xprs_t p;
+    char t[12] = "", d[16] = "", f[16] = "", q[48] = "";
+    if (!xprs_parse(wire, len, &p) || !xprs_get_str(&p, "t", t, sizeof t) || strcmp(t, "request") ||
+        !xprs_get_str(&p, "d", d, sizeof d) || strcmp(d, nst_call()) ||
+        !xprs_get_str(&p, "f", f, sizeof f) || !xprs_get_str(&p, "q", q, sizeof q))
+        return false;
+    if (!strstr(q, "policy")) return false;
+    char out[XPRS_MAX_WIRE + 1];
+    int n = nst_policy_wire(out, (int)sizeof out, f);
+    if (n <= 0) return true;
+    n = nst_sign(out, n, (int)sizeof out);
+    if (n > 0) xb_send(b, out, n);
+    return true;
+}
+
 static void on_lora(const char *wire, int len, uint64_t peer, int rssi)
 {
     (void)peer;
     heard("lora", wire, len, rssi);
     nhr_touch(wire, len, false);
     if (command_for_us(&s_lora, wire, len)) return;
+    if (answer_request(&s_lora, wire, len)) return;
     /* THE DIGIPEATER. This station's whole reason to be on a pole: what it
      * hears on LoRa it says again on LoRa, so a small device at the edge of
      * its own range is heard beyond it (XPRS 13, "repeats a packet on the
@@ -469,6 +490,7 @@ static void on_ble(const char *wire, int len, uint64_t peer, int rssi)
     heard("ble", wire, len, rssi);
     nhr_touch(wire, len, true);
     if (command_for_us(&s_ble, wire, len)) return;
+    if (answer_request(&s_ble, wire, len)) return;
     /* Bluetooth is busy and cheap, LoRa is neither: presence (observation,
      * service, status) stays on Bluetooth when we are on Meshtastic's
      * channel. Measured on the bench the day this changed: with no filter

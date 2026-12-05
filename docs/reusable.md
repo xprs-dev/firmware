@@ -515,6 +515,12 @@ reuse potential.
   the station's answers for the LoRa bearer's QoS gate (`xb_qos`), which
   decides the rest. Lifted from the T1000-E; the P1-Pro uses it on
   Meshtastic's channel. A third nRF52 board starts here.
+- **`nst_policy_wire()`** — `common/xprs_nrf52/nrf_station.cpp`. The
+  unsigned `s:policy` answer (XPRS.md 25.9) an nRF52 station gives a phone's
+  `q:policy`: owners from own1..own4 (ownNc, else X1 + four key characters)
+  and the relay defaults. Sign with `nst_sign` and send on the asking bearer.
+  Lifted from the T1000-E; the P1-Pro answers with it too, which is what makes
+  the owner's phone list it and offer its firmware update.
 - **`xauth_hint_note()`** — `common/xprs_auth/xauth_hint.c`, platform-free, host
   test `test_xauth_hint_host.sh`. The neighbours' clock hint (XPRS.md 11.10):
   one row per author, samples carried forward by the time since heard, the

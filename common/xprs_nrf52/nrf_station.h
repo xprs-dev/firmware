@@ -45,6 +45,12 @@ const uint8_t *nst_priv(void);
 /* sig: on our own packet (6.1); unchanged when there is no key. */
 int  nst_sign(char *wire, int len, int cap);
 
+/* The s:policy answer to [to] (XPRS.md 25.9), unsigned, into [out]: who owns
+ * this station (ownN, with ownNc when the owner gave one, else the X1 their
+ * key derives) and the defaults an nRF52 station keeps. The length, or 0. A
+ * phone lists a station and knows it may administer it from this. */
+int  nst_policy_wire(char *out, int cap, const char *to);
+
 /* Adopt another key from an nsec, write it, reboot. Does not return on
  * success. */
 void nst_key_import(const char *nsec);
