@@ -30,6 +30,8 @@ import subprocess
 import sys
 import time
 import base64
+import re
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RAW_URL = "https://raw.githubusercontent.com/xprs-dev/firmware/main"
@@ -142,6 +144,28 @@ def sign(xsign, priv, line):
     return wire
 
 
+def is_nrf52(bid):
+    """board.yml says `family: nrf52`: the station keeps its slots compressed."""
+    try:
+        txt = open(os.path.join(ROOT, "models", bid, "board.yml")).read()
+    except OSError:
+        return False
+    return re.search(r"^\s*family:\s*nrf52\s*$", txt, re.M) is not None
+
+
+def fwz_stream(img_path, out_path):
+    """The image as an nRF52 station takes it (docs/update-carriers.md 2.1):
+    a zlib stream with a 4 KB window, level 9, which common/xprs_nrf52/fwz
+    inflates. Deterministic for the same zlib, and checked by inflating."""
+    raw = open(img_path, "rb").read()
+    c = zlib.compressobj(9, zlib.DEFLATED, 12)
+    z = c.compress(raw) + c.flush()
+    if zlib.decompress(z) != raw or z[0] != 0x48:
+        sys.exit(f"publish_folder: the compressed {img_path} does not inflate back")
+    open(out_path, "wb").write(z)
+    return len(raw)
+
+
 def main(argv):
     channel = "stable"
     it = iter(argv)
@@ -176,17 +200,31 @@ def main(argv):
         if not version or version == "unknown":
             continue
         name = f"{bid}-{version}.bin"
+        # An nRF52 station takes the image compressed (its staging and
+        # rollback slots hold zlib streams, docs/update-carriers.md 2.1):
+        # the member IS the stream, so every carrier and phone moves it
+        # unchanged, and the approval says so with its own word, which a
+        # station from before the compressed slots refuses (403) rather
+        # than copying a stream in as code.
+        nrf = is_nrf52(bid)
+        word, fname, image_size = "xprsfw1", "firmware.bin", None
+        if nrf:
+            word, fname = "xprsfwz1", "firmware.fwz"
+            image_size = fwz_stream(img, os.path.join(pre, fname))
+            img = os.path.join(pre, fname)
         shutil.copy2(img, os.path.join(stage, name))
         sha, size = sha256_of(img), os.path.getsize(img)
-        # The publisher's approval of exactly this image for exactly this
+        # The publisher's approval of exactly these bytes for exactly this
         # board (XPRS.md 11.8): what an nRF52 station checks before it
         # installs, and what a carrier is handed (cmd:zcarry apv:,
         # docs/update-carriers.md 2.2) and checks before it sends a byte.
-        approval = subprocess.run([xsign, priv, f"xprsfw1 {bid} {version} {size} {sha}"],
+        approval = subprocess.run([xsign, priv, f"{word} {bid} {version} {size} {sha}"],
                                   capture_output=True, text=True, check=True).stdout.strip()
         m = {"board": bid, "version": version, "name": name,
              "sha256": sha, "size": size, "approval": approval,
-             "url": f"{RAW_URL}/models/{bid}/{sub}/firmware.bin"}
+             "url": f"{RAW_URL}/models/{bid}/{sub}/{fname}"}
+        if nrf:
+            m["image_size"] = image_size
         # The nRF52 cable: the Adafruit serial-DFU package and the .uf2
         # fallback (docs/update-carriers.md 2.8.1).
         for key, fname in (("zip", "firmware.zip"), ("uf2", "firmware.uf2")):

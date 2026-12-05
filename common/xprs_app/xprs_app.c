@@ -1935,16 +1935,23 @@ static const xcarry_ops_t k_carry_ops = {
 };
 
 /* ── the folder errand's sink: /idx/carry.bin ── */
+/* The publisher approved these bytes for this board: as an image
+ * (xprsfw1), or as the compressed stream an nRF52 station takes
+ * (xprsfwz1, docs/update-carriers.md 2.1). Either may be carried. */
 static bool cy_approval_ok(const char *board, const char *ver, uint32_t size, const uint8_t sha[32], const char *sig85)
 {
     uint8_t pub[32], digest[32], sig[XPRSSIG_LEN];
     if (!xota_publisher_key(pub)) return false;
+    if (xprssig_b85_decode(sig85, strlen(sig85), sig, sizeof sig) != XPRSSIG_LEN) return false;
     char hex[65], line[160];
     for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", sha[i]);
-    int n = snprintf(line, sizeof line, "xprsfw1 %s %s %lu %s", board, ver, (unsigned long)size, hex);
-    xprs_sha256((const uint8_t *)line, (size_t)n, digest);
-    return xprssig_b85_decode(sig85, strlen(sig85), sig, sizeof sig) == XPRSSIG_LEN &&
-           xprssig_verify(digest, sig, pub);
+    static const char *const kinds[] = { "xprsfw1", "xprsfwz1" };
+    for (int k = 0; k < 2; k++) {
+        int n = snprintf(line, sizeof line, "%s %s %s %lu %s", kinds[k], board, ver, (unsigned long)size, hex);
+        xprs_sha256((const uint8_t *)line, (size_t)n, digest);
+        if (xprssig_verify(digest, sig, pub)) return true;
+    }
+    return false;
 }
 static bool ce_begin(const char *board, const char *version, size_t size, const uint8_t sha[32])
 {

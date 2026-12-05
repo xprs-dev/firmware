@@ -226,7 +226,9 @@ source.**
 **Two keys, on purpose:**
 
 - The **publisher** key (pinned as `fwkey`) approves the *image*: a signature
-  over `xprsfw1 <board> <version> <size> <sha256>`. This binds board, version,
+  over `xprsfw1 <board> <version> <size> <sha256>` (on the nRF52 boards,
+  whose slots are compressed, `xprsfwz1` over the zlib stream they take:
+  docs/update-carriers.md 2.1). This binds board, version,
   size and content together, so a build for one board cannot install on
   another and last version's approval cannot be replayed onto the next.
 - An **owner** key (allow-listed as `own1..own4`) authorises *this station* to

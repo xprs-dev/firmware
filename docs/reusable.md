@@ -577,3 +577,15 @@ reuse potential.
   `detools create_patch -c heatshrink -t sequential`.
 - `xprslora_send_blob()` / `xprslora_set_blob_cb()` are the ESP32 LoRa
   bearer's door for binary frames (XPRS LoRa mode only, same ledger).
+- `common/xprs_nrf52/fwz.{h,c}` + `fwz_inflate.inc` (2026-12-05): zlib
+  streams with a 4 KB window, no tables in flash. `fwz_check()` inflates
+  without keeping the output (Adler-32, size cap, first 8 bytes);
+  `fwz_deflate()` compresses to a page sink (24 KB + a page of heap);
+  `fwz_inflate.inc` is ONE decoder stamped out with your own
+  `FWZ_PUT`/`FWZ_BACK` -- the nRF52 installer's RAM copy writes flash pages
+  with it. Anything on a station that must store or move compressed bytes
+  (logs, maps, files) should reuse these before reaching for another codec;
+  the publisher side is plain `zlib.compressobj(9, zlib.DEFLATED, 12)`.
+  Host test: `sh common/xprs_nrf52/test_fwz_host.sh [image]`.
+- Carriers verify an approval of either word (`xprsfw1` image, `xprsfwz1`
+  compressed stream): `cy_approval_ok()` in `xprs_app.c`.

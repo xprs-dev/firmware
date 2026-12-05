@@ -80,8 +80,9 @@ boards do (XPRS 25.8, `common/xprs_ota`) -- the same two-key rule, the same
 because this chip has no WiFi. `common/xprs_nrf52/update.{h,cpp}` and `tools/push_firmware_p1.py`.
 
 **Two signatures, two keys, on purpose.** The **publisher** key (`fwkey`)
-approves the *image*: a signature over `xprsfw1 <board> <version> <size>
-<sha256>`, so a build for one board cannot install on another and last
+approves the *image*: a signature over `xprsfwz1 <board> <version> <size>
+<sha256>` of the compressed stream the station takes (from 0.7.3; the slots
+are zlib, docs/update-carriers.md 2.1), so a build for one board cannot install on another and last
 version's approval cannot be replayed. An **owner** key (`own1..own4`)
 authorises *this station* to take it: a signed `cmd:update`, which
 `xprs_auth` checks exactly as on the ESP32 -- on the allow-list, signed,

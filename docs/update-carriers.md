@@ -30,11 +30,12 @@ XPRS.md.
 
 1. **Publish signed nRF52 images.** `sensecap-p1-pro` and `sensecap-t1000e`
    join `.github/workflows/build.yml` and `tools/build-published.sh`. Each
-   release folder carries, per board: `firmware.bin` (the image the radio
-   path sends, the bytes the approval covers), `firmware.zip` (the Adafruit
+   release folder carries, per board: `firmware.bin` (the image),
+   `firmware.fwz` (the same image as a zlib stream: what the radio path
+   sends and the approval covers, section 2.1), `firmware.zip` (the Adafruit
    serial-DFU package for the cable), `firmware.uf2` (drag-and-drop
    fallback), and the publisher's approval signature over
-   `xprsfw1 <board> <ver> <size> <sha256>` (11.8). Beta and stable as for
+   `xprsfwz1 <board> <ver> <size> <sha256>` of the stream (11.8). Beta and stable as for
    the ESP32 boards. `docs/boards.json` gets `flash_port: nrf52-dfu` and the
    board's USB IDs.
 2. **A carrier station.** The owner's phone signs one `cmd:update` for the
@@ -75,11 +76,22 @@ XPRS.md.
 Documented exactly; every carrier and the phone must speak this to a target
 that has not been updated yet.
 
-**Flash map** (nRF52840, Adafruit bootloader): `APP 0x27000` (what runs),
-`STAGE 0x67000` (what arrives), `BACKUP 0xA7000` (what ran before the last
-install), each `0x40000` (256 KB); 24 KB free at `0xE7000`; LittleFS at
-`0xED000`; bootloader `0xF4000`, its settings page `0xFF000`. An image is at
-most 256 KB.
+**Flash map** (nRF52840, Adafruit bootloader, firmware 0.7.3 on):
+`APP 0x27000` (what runs, at most `0x4C000`, 304 KB), `STAGE 0x73000` (what
+arrives, **compressed**, `0x3D000`, 244 KB), `BACKUP 0xB0000` (what ran before
+the last install, **compressed**, 244 KB); LittleFS at `0xED000`; bootloader
+`0xF4000`, its settings page `0xFF000`.
+
+**What arrives is a zlib stream** (RFC 1950, deflate, window at most 4 KB:
+CMF `0x48`), the publisher's `firmware.fwz`: `zlib.compressobj(9,
+zlib.DEFLATED, 12)` of `firmware.bin`, about 0.70 of the image. `size:` and
+`sha:` are the stream's, and so is the approval, over **`xprsfwz1`**
+`<board> <ver> <size> <sha256>` — its own word, so that a station from
+before the compressed slots (which would copy the stream in as code)
+answers 403 instead. The decoder, the station's own deflate and their host
+test are `common/xprs_nrf52/fwz.{h,c}`, `fwz_inflate.inc`,
+`test_fwz_host.sh`. Firmware up to 0.7.2 has the old map (three raw 256 KB
+slots, `xprsfw1`); it takes no compressed image and is updated by cable.
 
 **Open the session** — signed, through `xauth_check` (owner allow-list,
 300 s window, repeat detection; a packet carrying `via:` is dropped silently,
@@ -97,7 +109,9 @@ Answers (`t:result f:<target> d:<owner> r:<id> code:…`, signed):
 | 200 | `already running <v>` | nothing to do |
 | 400 | `need ver: size: sha:` | |
 | 403 | `no firmware key pinned` | no `fwkey` |
-| 413 | `<n> bytes does not fit a 262144 slot` | |
+| 413 | `<n> bytes does not fit a 249856 slot` | the stream is larger than STAGE |
+| 409 | `<v> predates the compressed slots; by cable only` | an image before 0.7.3 could not come back from a compressed BACKUP |
+| 507 | `this image overlaps the staging slot; update by cable` | the running image is over 304 KB |
 | 403 / 408 / 429 / repeat | from `xauth_check` | not allowed / stale / busy / same command again |
 
 **The chunks** — unsigned, acted on only inside an open session:
@@ -122,15 +136,27 @@ t:command f:<owner> d:<target> cmd:zfwq
 `zfwq` is answered at most once every 3 s: `206 m:3,7,20-41` (missing
 indexes, as many as fit), `200 m:complete, send zfwsig`, or `202 m:complete,
 installing`. When every chunk and the approval are in, the receiver hashes
-STAGE, checks the approval with the pinned `fwkey`, answers `202 m:installing
--- back in a minute, on probation` (or `500 m:image does not hash to sha:
--- resend with zfwq`, which resets the session's blocks, or `403 m:approval
-does not verify for this image`), copies APP→BACKUP and STAGE→APP from RAM
-and resets.
+STAGE, checks the `xprsfwz1` approval with the pinned `fwkey`, inflates the
+whole stream without keeping it (it must end in a matching Adler-32, fit
+304 KB and open with a bootable vector table), answers `202 m:installing --
+back in a minute, on probation` (or `500 m:image does not hash to sha: --
+resend with zfwq`, which resets the session's blocks, `403 m:approval does
+not verify for this image (xprsfwz1: the compressed one)`, `415 m:not a
+compressed image this station can boot`, `507 m:no memory to keep the
+running image`). Then, with the SoftDevice off: it compresses the running
+image into BACKUP (its own deflate, fixed codes, ~0.78) and inflates that
+back to check it — if either fails it resets into the same image, nothing
+erased; writes the probation note; and from RAM inflates STAGE over APP a
+page at a time (should that fail half way, BACKUP instead), erases the
+bootloader settings page and resets.
 
 **Probation.** The new image is kept once it has run 120 s with a working
-radio (`GPREGRET2 = 0x50`); three boots without that and BACKUP goes back
-(`/xprs/rolledback` records it for `cmd:zdiag`). **Idle:** a session with no
+radio (`GPREGRET2 = 0x50`); three boots without that and BACKUP is
+inflated back, after the same whole-stream check (`/xprs/rolledback`
+records it for `cmd:zdiag`; a BACKUP that does not check leaves the image
+as it is). The console `U` runs the whole install with the running image
+as the payload, compressed by the station itself: a non-destructive test
+of the path. **Idle:** a session with no
 traffic for 30 min is dropped. **Fast lane:** over a 1:1 GATT link the same
 session is filled by XBLOB (`docs/ble5-gatt.md`), gated on the session's sha.
 
@@ -315,14 +341,11 @@ decoder's static configuration: `detools create_patch -c heatshrink -t
 sequential from.bin to.bin patch`). Chosen over bsdiff (needs the whole new image in
 RAM) and in-place patches (no rollback copy left).
 
-**nRF52 target:** the patch is received into the **BACKUP** slot (its old
-contents are overwritten at install anyway, when APP is copied there), then
-applied with APP as the source and STAGE as the output, page by page through
-`nrf_flash`; STAGE's sha256 must equal the signed `sha:`, then the usual
-approval check and copier. The manifest's `base_sha` must equal the first
-8 bytes of the sha256 of the running image (APP, `running_image_size()`,
-hashed once at boot), else `FAIL reason=base` and the carrier sends the
-full image instead.
+**nRF52 target:** takes no delta since the compressed slots (0.7.3): the
+patch would rebuild a raw image, and STAGE holds the publisher's compressed
+stream, which the approval covers. A manifest with any kind but full is
+answered `FAIL reason=base` and the carrier sends the full image. The
+compressed member already makes the full image ~30% shorter on air.
 
 **ESP32 target:** patch into a file in its storage, source = the running OTA
 partition, output = the other OTA partition through `esp_ota_write`.
@@ -392,7 +415,8 @@ the release must add, per member:
 
 | field | what |
 |---|---|
-| `approval` | the publisher's 60-character signature over `xprsfw1 <board> <version> <size> <sha256>` (11.8); the phone sends it as `cmd:zfwsig` or in the manifest and cannot make it itself |
+| `approval` | the publisher's 60-character signature over `xprsfwz1 <board> <version> <size> <sha256>` of the member's bytes, the compressed stream (11.8, section 2.1); the phone sends it as `cmd:zfwsig` or in the manifest and cannot make it itself |
+| `image_size` | the image's size once inflated, for people; `size`/`sha256`/`url` are the stream's (`firmware.fwz`) |
 | `zip` | URL of the Adafruit serial-DFU package (`firmware.zip`) |
 | `uf2` | URL of the `.uf2` drag-and-drop fallback |
 
@@ -434,11 +458,13 @@ transfer as section 2.3 says.
 | a block is lost or corrupt | the target (per-block hash, missing bit) | it stays missing; `NEED`/`zfwq` asks again |
 | the whole image hashes wrong | the target | `500`, the session's blocks reset, the carrier resends |
 | the approval does not verify | target or carrier, before anything is aired | `403`, nothing installs |
-| the delta's base is not what runs | the target (`base_sha`) | `FAIL base`, the carrier sends the full image |
+| a delta reaches an nRF52 target | the target | `FAIL base`, the carrier sends the full image |
+| the running image cannot be kept in BACKUP | the target, after its 202 | it resets into the same image; nothing was erased |
 | the carrier reboots | the carrier | resumes from storage: asks what is missing |
 | the target reboots mid-transfer | the target | XBLOB-L firmware resumes from its stored bitmap; older firmware starts the session again |
 | the link goes quiet | both | target: back to its configured channel after the lease; carrier: `504` to the owner after 12 rounds |
 | the new firmware does not come up | the target's next boots | after 3 boots without 120 s of working radio, BACKUP goes back; the old firmware airs `500 fw:<old> m:rolled back` |
+| the stream fails half way while it is inflated over APP | the RAM installer | it inflates BACKUP instead, then resets |
 | airtime runs out | the carrier's ledger | `429` with the time of the next block; the transfer continues |
 
 ---
@@ -453,15 +479,18 @@ transfer as section 2.3 says.
 | folder errand: another board's image by digest | `common/xprs_fwfetch` (`xfw_errand`) | done, `test_xfw_host.sh` |
 | ESP32 carrier (`cmd:zcarry`, held commands, `/idx/carry.bin`, resume, `/api/status` `carry`) | `common/xprs_app` | built; `bearer:lora`, `src:folder` only |
 | raw XBLOB-L on the ESP32 LoRa bearer | `common/xprs_bearer_lora` (`xprslora_send_blob`, `xprslora_set_blob_cb`) | built, `xprs` mode only |
-| nRF52 receiver: XBLOB-L after a LoRa 202, delta into BACKUP + apply, `cmd:zchan` lease, 6 h LoRa idle | `common/xprs_nrf52/update.cpp`, P1-Pro `main.cpp` | built on CI; T1000-E keeps the text lane (no lease, no XBLOB-L wiring yet) |
+| nRF52 receiver: XBLOB-L after a LoRa 202, `cmd:zchan` lease, 6 h LoRa idle | `common/xprs_nrf52/update.cpp`, P1-Pro `main.cpp` | built on CI; T1000-E keeps the text lane (no lease, no XBLOB-L wiring yet) |
+| nRF52 compressed slots (2.1): zlib STAGE and BACKUP, RAM inflater, `xprsfwz1`, the folder's `firmware.fwz` | `common/xprs_nrf52/fwz.*`, `update.cpp`, `publish_folder.py`, `release.yml`; carriers accept both words (`xprs_app.c` `cy_approval_ok`) | host-tested (`test_fwz_host.sh`); on the P1 from 0.7.3 |
 | nRF52 images in CI and releases (`firmware.bin` `.hex` `.uf2` `.zip`, approval) | `build.yml`, `release.yml`, `collect_prebuilt.py`, `publish_folder.py` | done |
 
 **Not yet:** `src:held` and `bearer:ble` on an ESP32 carrier (it needs a GATT
 XBLOB receiver of its own); the ESP32 *target* over LoRa (2.6); the nRF52
 block bitmap kept across a target reboot (LittleFS cannot be written from the
 update path while the SoftDevice runs, see `update.cpp`; a rebooted target
-starts the session again); deltas published by the release (the folder holds
-full images; a carrier sends `kind 0`); compressed full images (`kind 2`).
+starts the session again); deltas published by the release, for ESP32
+targets (the folder holds full images; a carrier sends `kind 0`). Compressed
+full images need no `kind 2` for the nRF52: the member is already the
+stream.
 A result heard from the target is taken unverified by the carrier: a forged
 one can only end a transfer early, never install anything.
 

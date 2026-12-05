@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Push a signed firmware to a SenseCAP P1-Pro over the air -- no cable.
 
+FROM FIRMWARE 0.7.3 THE P1 TAKES ONLY THE COMPRESSED STREAM (firmware.fwz,
+approved as `xprsfwz1`, docs/update-carriers.md 2.1); this bench script still
+sends the raw image with an `xprsfw1` approval, which such a station answers
+with 403. The phone (Devices > Update) is the road now; this script is kept
+for stations up to 0.7.2.
+
     tools/push_firmware_p1.py --gateway 192.168.178.133 --to X33ESX \
         --version 0.1.1 --hex models/sensecap-p1-pro/firmware/.pio/build/p1pro/firmware.hex \
         --fw-nsec ~/.xprs/fw.nsec --owner-nsec ~/.xprs/owner.nsec --from X38364 \

@@ -12,12 +12,15 @@
  *   - the image itself comes unsigned, 160 bytes a packet (`cmd:zfw n:<i>
  *     m:<base85>`), into a staging area of flash; a stranger can waste
  *     airtime here and nothing else, because
- *   - nothing is installed until the whole image hashes to what the owner
- *     named AND the publisher's approval (`cmd:zfwsig`, a signature over
- *     "xprsfw1 <board> <version> <size> <sha256>" by the pinned fwkey)
- *     verifies -- the same line, the same key, the same check as xprs_ota;
- *   - the running image is copied aside before the new one goes in, and a
- *     new image that has not proved itself within three boots is put back.
+ *   - the image arrives compressed (a zlib stream, fwz.h), and nothing is
+ *     installed until the whole stream hashes to what the owner named AND
+ *     the publisher's approval (`cmd:zfwsig`, a signature over
+ *     "xprsfwz1 <board> <version> <size> <sha256>" of the stream by the
+ *     pinned fwkey) verifies -- xprs_ota's check, with the word that says
+ *     the bytes are compressed -- AND it inflates whole to a bootable image;
+ *   - the running image is compressed aside before the new one is inflated
+ *     in, and a new image that has not proved itself within three boots is
+ *     inflated back.
  *
  * `cmd:zfwq` asks which packets are still missing, so a pusher resends
  * exactly those; `cmd:zdiag` answers with what a person would climb up to

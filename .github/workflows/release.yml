@@ -166,6 +166,12 @@ jobs:
               cp -r "models/$b/$o" "mainrepo/models/$b/"
             done
           done
+          # The compressed streams publish_folder made for the nRF52 members
+          # (docs/update-carriers.md 2.1), boards built this run or not: the
+          # folder names them all.
+          for z in models/*/prebuilt*/firmware.fwz; do
+            [ -f "$z" ] && cp "$z" "mainrepo/$z"
+          done
           cp docs/firmware.json mainrepo/docs/firmware.json
           if [ "${{ steps.ver.outputs.channel }}" = stable ]; then
             cp docs/boards.json mainrepo/docs/boards.json
