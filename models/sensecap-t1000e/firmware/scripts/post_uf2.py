@@ -8,7 +8,9 @@
 Import("env")
 import os, subprocess, sys
 
-LIMIT = 240 * 1024
+# APP's size in common/xprs_nrf52/update.cpp (XFW_APP_MAX, the compressed
+# slots: docs/update-carriers.md 2.1); above it the image overlaps STAGE.
+LIMIT = 0x4C000
 
 APP_BASE = "0x27000"
 
@@ -41,7 +43,7 @@ def make_uf2(source, target, env):
     size = os.path.getsize(binf)
     print("t1000e: %s (%d bytes of image, limit %d)" % (os.path.basename(uf2), size, LIMIT))
     if size > LIMIT:
-        print("t1000e: IMAGE TOO LARGE for a 256 KB OTA slot")
+        print("t1000e: IMAGE TOO LARGE for the 304 KB application slot")
         env.Exit(1)
 
 env.AddPostAction("$BUILD_DIR/${PROGNAME}.hex", make_uf2)
