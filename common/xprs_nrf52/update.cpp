@@ -390,7 +390,8 @@ void xfw_init(const xfw_cfg_t *cfg, uint32_t boot_epoch)
 static void answer_f(xb_t *b, const char *to, const char *id, int code, const char *fields, const char *m)
 {
     char w[XPRS_MAX_WIRE + 1];
-    int n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d", s_cfg.call, to, id, code);
+    int n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d%s", s_cfg.call, to, id, code,
+                     xauth_back(id));    /* back the way it came (XPRS.md 11.4) */
     if (fields && fields[0]) n += snprintf(w + n, sizeof w - n - 70, " %s", fields);
     if (m && m[0]) n += snprintf(w + n, sizeof w - n - 70, " m:%s", m);
     if (n > XPRS_MAX_WIRE - 66) n = XPRS_MAX_WIRE - 66;

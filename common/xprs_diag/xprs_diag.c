@@ -469,9 +469,9 @@ static void air_result(const char *to, const char *bearer, const char *id,
     if (!s_cfg.sign || !s_cfg.air || !to || !to[0] || !id || !id[0]) return;
     char w[XPRS_MAX_WIRE + 1], ts[24];
     ts_now(ts, sizeof ts);
-    int n = snprintf(w, sizeof w, "t:result f:%s d:%s%s%s r:%s code:%d",
+    int n = snprintf(w, sizeof w, "t:result f:%s d:%s%s%s r:%s code:%d%s",
                      s_cfg.callsign, to, ts[0] ? " ts:" : "", ts[0] ? ts : "",
-                     id, code);
+                     id, code, xauth_back(id));   /* back the way it came (11.4) */
     if (n <= 0 || n >= (int)sizeof w) return;
     if (fields && fields[0]) {
         /* Room for the signature is reserved first. What does not fit is
@@ -971,9 +971,9 @@ static int zroom(const char *to, const char *id)
 {
     char ts[24];
     ts_now(ts, sizeof ts);
-    int head = snprintf(NULL, 0, "t:result f:%s d:%s%s%s r:%s code:%d",
+    int head = snprintf(NULL, 0, "t:result f:%s d:%s%s%s r:%s code:%d%s",
                         s_cfg.callsign, to, ts[0] ? " ts:" : "", ts[0] ? ts : "",
-                        id, 206);
+                        id, 206, xauth_back(id));
     return XD_WIRE_CAP - XD_SIG_BYTES - head - 4;
 }
 

@@ -2900,8 +2900,8 @@ static void cmdset_result(const char *to, const char *bearer, const char *id,
     char w[XPRS_MAX_WIRE + 1], tsf[32];
     if (xst_epoch_now()) time_field(tsf, sizeof tsf);
     else snprintf(tsf, sizeof tsf, "ts:%s", ts);
-    int head = snprintf(w, sizeof w, "t:result f:%s d:%s %s r:%s code:%d",
-                        s_call, to, tsf, id, code);
+    int head = snprintf(w, sizeof w, "t:result f:%s d:%s %s r:%s code:%d%s",
+                        s_call, to, tsf, id, code, xauth_back(id));
     if (head <= 0 || head >= (int)sizeof w) return;
     /* What IS, as much of it as fits beside the signature: a 200 that names
      * a new key and an address is close to the limit, and the last two
@@ -3568,9 +3568,9 @@ static void ota_answer(const char *to, const char *bearer, const char *id,
         strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tmv);
     }
     char w[XPRSIDX_WIRE_MAX + 1];
-    int n = snprintf(w, sizeof w, "t:result f:%s d:%s%s%s r:%s code:%d",
+    int n = snprintf(w, sizeof w, "t:result f:%s d:%s%s%s r:%s code:%d%s",
                      s_call, to, ts[0] ? " ts:" : "", ts[0] ? ts : "",
-                     id, code);
+                     id, code, xauth_back(id));
     if (msg && msg[0] && n > 0 && n < (int)sizeof w)
         n += snprintf(w + n, sizeof w - n, " m:%s", msg);
     if (n <= 0 || n >= (int)sizeof w) return;
@@ -8318,12 +8318,12 @@ static void idx_result_m(const char *bearer, const char *to,
         gmtime_r(&t, &tm);
         n = snprintf(w, sizeof w,
                      "t:result f:%s d:%s ts:%04d-%02d-%02d_%02d:%02d:%02d "
-                     "r:%s code:%d",
+                     "r:%s code:%d%s",
                      s_call, to, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-                     tm.tm_hour, tm.tm_min, tm.tm_sec, cmdid, code);
+                     tm.tm_hour, tm.tm_min, tm.tm_sec, cmdid, code, xauth_back(cmdid));
     } else {
-        n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d",
-                     s_call, to, cmdid, code);
+        n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d%s",
+                     s_call, to, cmdid, code, xauth_back(cmdid));
     }
     if (m && m[0] && n > 0 && n < (int)sizeof w - 4)
         n += snprintf(w + n, sizeof w - (size_t)n, " m:%s", m);

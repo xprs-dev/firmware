@@ -23,6 +23,7 @@
 #include "nvs_flash.h"
 
 #include "xprs_config.h"
+#include "xprs_auth.h"
 #include "xprssig.h"
 
 static const char *TAG = "xota";
@@ -186,9 +187,10 @@ static void air_result(const char *to, const char *bearer, const char *id,
     }
     char wire[251];
     int n = snprintf(wire, sizeof wire,
-                     "t:result f:%s d:%s%s%s r:%s code:%d",
+                     "t:result f:%s d:%s%s%s r:%s code:%d%s",
                      s_cfg.callsign ? s_cfg.callsign : "?", to,
-                     ts[0] ? " ts:" : "", ts[0] ? ts : "", id, code);
+                     ts[0] ? " ts:" : "", ts[0] ? ts : "", id, code,
+                     xauth_back(id));     /* back the way it came (XPRS.md 11.4) */
     if (fw && fw[0] && n > 0 && n < (int)sizeof wire)
         n += snprintf(wire + n, sizeof wire - n, " fw:%s", fw);
     if (msg && msg[0] && n > 0 && n < (int)sizeof wire)

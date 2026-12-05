@@ -94,8 +94,12 @@ test are `common/xprs_nrf52/fwz.{h,c}`, `fwz_inflate.inc`,
 slots, `xprsfw1`); it takes no compressed image and is updated by cable.
 
 **Open the session** — signed, through `xauth_check` (owner allow-list,
-300 s window, repeat detection; a packet carrying `via:` is dropped silently,
-`xprs_auth.c:215`):
+300 s window, repeat detection). From 0.7.5 a command that arrived relayed,
+with `via:`, is checked and acted on exactly like a direct one (XPRS.md
+11.4), and every answer to it carries the reverse path as `relay:`
+(`xauth_back()`), so an owner can reach a station through other stations by
+naming them in the command's `relay:` (11.8). Earlier firmware drops a
+command with `via:` silently:
 
 ```
 t:command f:<owner> d:<target> ts:<now> cmd:update ver:<v> size:<bytes> sha:<64 hex> sig:<60>
@@ -370,8 +374,7 @@ with.
 
 ### 2.7 The phone as sender over Bluetooth
 
-On a 1:1 GATT link to a station in reach (11.4: an owner command arrives
-directly or over Reticulum, never relayed):
+On a 1:1 GATT link to a station in reach:
 
 1. the phone sends the signed `cmd:update` (and `cmd:zchan` is not needed);
 2. the target answers 202 and sends XBLOB `START(sha)`; the phone serves

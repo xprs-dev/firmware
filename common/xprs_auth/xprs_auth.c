@@ -186,6 +186,45 @@ void xauth_remember(const char *id, int code)
     s_seen[slot].code = code;
 }
 
+/* The road back for the commands lately heard relayed (XPRS.md 11.4): by
+ * identifier, " relay:<last via>,...,<first via>", so an answer built
+ * anywhere -- now or after a long install -- names the reverse path. */
+static struct { char id[XPRS_ID_LEN]; char back[64]; } s_back[8];
+static int s_back_next;
+
+static void note_back(const char *id, const char *via, int vlen)
+{
+    char rev[64];
+    int n = snprintf(rev, sizeof rev, " relay:");
+    int end = vlen;
+    while (end > 0 && n < (int)sizeof rev - 1) {          /* last hop first */
+        int start = end;
+        while (start > 0 && via[start - 1] != ',') start--;
+        int len = end - start;
+        if (len > 0 && n + len + 1 < (int)sizeof rev) {
+            if (n > 7) rev[n++] = ',';
+            memcpy(rev + n, via + start, (size_t)len);
+            n += len;
+        }
+        end = start - 1;
+    }
+    rev[n] = 0;
+    if (n <= 7) return;
+    for (int i = 0; i < 8; i++)
+        if (strcmp(s_back[i].id, id) == 0) { snprintf(s_back[i].back, sizeof s_back[i].back, "%s", rev); return; }
+    snprintf(s_back[s_back_next].id, sizeof s_back[s_back_next].id, "%s", id);
+    snprintf(s_back[s_back_next].back, sizeof s_back[s_back_next].back, "%s", rev);
+    s_back_next = (s_back_next + 1) % 8;
+}
+
+const char *xauth_back(const char *id)
+{
+    if (!id || !id[0]) return "";
+    for (int i = 0; i < 8; i++)
+        if (strcmp(s_back[i].id, id) == 0) return s_back[i].back;
+    return "";
+}
+
 static bool seen_before(const char *id, uint32_t t, int *prev_code)
 {
     for (int i = 0; i < 8; i++) {
@@ -210,9 +249,20 @@ xauth_verdict_t xauth_check(const xprs_t *p, const char *self_call,
     if (!xprs_get_str(p, "d", dst, sizeof dst) || !dst[0]) return XAUTH_SILENT;
     if (!base_eq(dst, self_call)) return XAUTH_SILENT;
 
-    /* 2. Heard directly. 25.4: commands are never carried, and a copy that
-     *    reached us through a relay says nothing about who is in range. */
-    if (xprs_get(p, "via", NULL) != NULL) return XAUTH_SILENT;
+    /* 2. Heard directly or relayed, alike (XPRS.md 11.4: relaying is not
+     *    carrying). A relayed copy is checked by the same signature,
+     *    allow-list, window and identifier below; it proves who sent it,
+     *    never who is in range, and nothing here acts on presence. Its
+     *    answer, refusals included, goes back the way it came. */
+    {
+        int vlen = 0;
+        const char *via = xprs_get(p, "via", &vlen);
+        if (via && vlen > 0) {
+            char vid[XPRS_ID_LEN];
+            xprs_id(p, vid);
+            note_back(vid, via, vlen);
+        }
+    }
 
     /* 3. Attributable and signed. */
     char from[16] = "";

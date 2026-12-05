@@ -18,8 +18,9 @@
  *   - a command expires. 300 seconds from `ts:`, and a station with no
  *     clock cannot check that, so it refuses with `code:408` rather than
  *     acting on a timestamp it cannot judge.
- *   - a command is never carried. A packet wearing `via:` reached us
- *     through somebody else and is not evidence of a peer in range.
+ *   - a relayed command (with `via:`) is checked like a direct one
+ *     (XPRS.md 11.4): it proves who sent it, never who is in range, and
+ *     the answer names the reverse path in `relay:` (xauth_back_relay).
  *   - repeating a command does not repeat the action: the section-5
  *     identifier is remembered and the same answer is re-aired.
  *
@@ -76,6 +77,13 @@ xauth_verdict_t xauth_check(const xprs_t *p, const char *self_call,
  * acting twice. Call once, with the code actually aired.
  */
 void xauth_remember(const char *id, int code);
+
+/**
+ * The road back for the command [id] (XPRS.md 11.4): " relay:B,A" when it
+ * arrived with `via:A,B`, else "". Append it to the answer's head, before
+ * the signature is made. Remembered for the last 8 relayed commands.
+ */
+const char *xauth_back(const char *id);
 
 /**
  * Is [call] on the allow-list at all? For the HTTP door, which has a

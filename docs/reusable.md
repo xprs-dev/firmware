@@ -589,3 +589,8 @@ reuse potential.
   Host test: `sh common/xprs_nrf52/test_fwz_host.sh [image]`.
 - Carriers verify an approval of either word (`xprsfw1` image, `xprsfwz1`
   compressed stream): `cy_approval_ok()` in `xprs_app.c`.
+- `xauth_back(id)` (`common/xprs_auth`, 2026-12-05): the reverse of a
+  relayed command's `via:` as ` relay:...`, remembered by identifier by
+  `xauth_check`. Every builder of a `t:result` appends it after `code:`, so
+  answers retrace the road the command took (XPRS.md 11.4). A new answer
+  builder must do the same. Host test: `common/xprs_auth/test_xauth_relay_host.sh`.
