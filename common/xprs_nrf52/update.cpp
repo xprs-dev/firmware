@@ -43,6 +43,7 @@ extern "C" {
 #include "xprs_auth.h"
 #include "xprs_blob.h"
 #include "fwz.h"
+#include "fw_publisher.h"     /* common/xprs_ota: the project's publisher key */
 #include "xprssig.h"
 #include "tinynimble.h"
 #include "nrf_sdm.h"
@@ -419,7 +420,10 @@ static bool unhex(const char *h, uint8_t *out, int n)
 
 static bool publisher_key(uint8_t out[32])
 {
-    const char *k = xcfg_get("fwkey", "");
+    /* The operator's key when one was set by cable, else the project's
+     * publisher (fw_publisher.h), as the ESP32 stations seed it: a station
+     * nobody configured still takes the releases. */
+    const char *k = xcfg_get("fwkey", XPRS_FW_PUBLISHER_KEY);
     return strlen(k) == 64 && unhex(k, out, 32);
 }
 

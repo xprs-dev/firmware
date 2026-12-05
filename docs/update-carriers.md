@@ -108,7 +108,7 @@ Answers (`t:result f:<target> d:<owner> r:<id> code:…`, signed):
 | 202 | `send <n> zfw chunks of 128, then zfwsig` | session open (or re-opened for the same `ver:`) |
 | 200 | `already running <v>` | nothing to do |
 | 400 | `need ver: size: sha:` | |
-| 403 | `no firmware key pinned` | no `fwkey` |
+| 403 | `no firmware key pinned` | `fwkey` set by cable to something that is not a key (unset, the project's publisher key from `common/xprs_ota/fw_publisher.h` applies, from 0.7.4) |
 | 413 | `<n> bytes does not fit a 249856 slot` | the stream is larger than STAGE |
 | 409 | `<v> predates the compressed slots; by cable only` | an image before 0.7.3 could not come back from a compressed BACKUP |
 | 507 | `this image overlaps the staging slot; update by cable` | the running image is over 304 KB |
