@@ -94,6 +94,8 @@ void xfw_selftest(void);
 void xfw_inflate_probe(void);
 /* The console 'Q': erase the bootloader settings page, reset. */
 void xfw_settings_probe(void);
+/* The console 'S': the bootloader settings page's first words. */
+void xfw_settings_dump(void);
 
 const char *xfw_version(void);
 bool        xfw_probation(void);

@@ -151,12 +151,18 @@ static bool words_write(uint32_t addr, const uint32_t *src, uint32_t n)
  * a time through a RAM page buffer; should that stream fail half way
  * (it was checked whole before anything was erased, so only failing flash
  * gets here) it inflates [src_b] instead, the copy of what ran. Then it
- * erases the bootloader's settings page, so the bootloader judges bank 0 by
- * its vector table and not by a CRC recorded for an image no longer there. */
+ * rewrites the bootloader's settings page: bank 0 valid, CRC 0 ("not
+ * checked"), the new size, everything else as it was. Erasing it, as the
+ * raw copier did, leaves this bootloader (Adafruit, on the P1-Pro since
+ * 2026-12) sitting in DFU: it starts no application it holds no settings
+ * for. The settings, from the Adafruit bootloader's bootloader_types.h:
+ * u32 bank_0 (1 = valid application), u16 bank_0_crc (0 = not checked),
+ * u32 bank_1, u32 bank_0_size, ... */
 #define XFW_RAM __attribute__((section(".data.xfw_ram"), noinline, optimize("O1"), \
                                optimize("no-tree-loop-distribute-patterns")))
 static uint8_t *s_ipg;          /* the page being inflated, word-aligned (malloc) */
 static uint32_t s_idst = XFW_APP;   /* where it goes: APP, or BACKUP for the console 'Y' probe */
+static uint32_t s_isize;            /* the size it inflated to, for the bootloader settings */
 
 XFW_RAM static void xfw_ram_page(uint32_t pgno, uint32_t bytes)
 {
@@ -210,13 +216,26 @@ XFW_RAM static void xfw_installer(uint32_t src_a, uint32_t len_a, uint32_t src_b
          * reset (0x80 | pass << 1 | inflated). */
         *(volatile uint32_t *)0x40000520 = 0x80u | ((uint32_t)pass << 1) | (n > 0 ? 1u : 0u);
         if (n <= 0) continue;
+        s_isize = (uint32_t)n;
         if ((uint32_t)n & (XFW_PAGE - 1)) xfw_ram_page((uint32_t)n / XFW_PAGE, (uint32_t)n & (XFW_PAGE - 1));
         break;
     }
-    *nvmc_cfg = 2;  while (!*nvmc_ready) { }
-    *nvmc_erase = XFW_SETTINGS;
-    while (!*nvmc_ready) { }
-    *nvmc_cfg = 0;  while (!*nvmc_ready) { }
+    /* The settings page, through the page buffer (the image is written). */
+    {
+        const uint32_t *set = (const uint32_t *)XFW_SETTINGS;
+        uint32_t *w = (uint32_t *)s_ipg;
+        for (uint32_t i = 0; i < XFW_PAGE / 4; i++) w[i] = set[i];
+        w[0] = 1u;                              /* bank_0: a valid application */
+        w[1] &= 0xFFFF0000u;                    /* bank_0_crc: 0, not checked */
+        w[3] = s_isize;                         /* bank_0_size */
+        *nvmc_cfg = 2;  while (!*nvmc_ready) { }
+        *nvmc_erase = XFW_SETTINGS;
+        while (!*nvmc_ready) { }
+        *nvmc_cfg = 1;  while (!*nvmc_ready) { }
+        volatile uint32_t *d = (volatile uint32_t *)XFW_SETTINGS;
+        for (uint32_t i = 0; i < XFW_PAGE / 4; i++) { d[i] = w[i]; while (!*nvmc_ready) { } }
+        *nvmc_cfg = 0;  while (!*nvmc_ready) { }
+    }
     /* SCB->AIRCR: VECTKEY | SYSRESETREQ */
     *(volatile uint32_t *)0xE000ED0C = 0x05FA0004;
     for (;;) { }
@@ -922,6 +941,14 @@ void xfw_inflate_probe(void)
 /* The console 'Q': erase the bootloader settings page, as every install
  * does, and reset into the same image -- does this bootloader still start
  * an application it holds no settings for? */
+void xfw_settings_dump(void)
+{
+    const uint32_t *w = (const uint32_t *)XFW_SETTINGS;
+    Serial.printf("settings @%05lx:", (unsigned long)XFW_SETTINGS);
+    for (int i = 0; i < 8; i++) Serial.printf(" %08lx", (unsigned long)w[i]);
+    Serial.printf("  (running image %lu bytes)\n", (unsigned long)running_image_size());
+}
+
 void xfw_settings_probe(void)
 {
     Serial.println("probe: erasing the bootloader settings page and resetting");
