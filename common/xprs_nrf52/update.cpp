@@ -155,9 +155,11 @@ static bool words_write(uint32_t addr, const uint32_t *src, uint32_t n)
  * checked"), the new size, everything else as it was. Erasing it, as the
  * raw copier did, leaves this bootloader (Adafruit, on the P1-Pro since
  * 2026-12) sitting in DFU: it starts no application it holds no settings
- * for. The settings, from the Adafruit bootloader's bootloader_types.h:
- * u32 bank_0 (1 = valid application), u16 bank_0_crc (0 = not checked),
- * u32 bank_1, u32 bank_0_size, ... */
+ * for. The settings (bootloader_types.h, built with one-byte enums; read
+ * back from a P1-Pro after a serial DFU: 00000001 000000ff <size> 0...):
+ * byte 0 bank_0 (1 = valid application), bytes 2-3 bank_0_crc (0 = not
+ * checked, as the serial DFU leaves it), byte 4 bank_1, word 2
+ * bank_0_size. */
 #define XFW_RAM __attribute__((section(".data.xfw_ram"), noinline, optimize("O1"), \
                                optimize("no-tree-loop-distribute-patterns")))
 static uint8_t *s_ipg;          /* the page being inflated, word-aligned (malloc) */
@@ -225,9 +227,8 @@ XFW_RAM static void xfw_installer(uint32_t src_a, uint32_t len_a, uint32_t src_b
         const uint32_t *set = (const uint32_t *)XFW_SETTINGS;
         uint32_t *w = (uint32_t *)s_ipg;
         for (uint32_t i = 0; i < XFW_PAGE / 4; i++) w[i] = set[i];
-        w[0] = 1u;                              /* bank_0: a valid application */
-        w[1] &= 0xFFFF0000u;                    /* bank_0_crc: 0, not checked */
-        w[3] = s_isize;                         /* bank_0_size */
+        w[0] = 1u;                              /* bank_0 valid, bank_0_crc 0: not checked */
+        w[2] = s_isize;                         /* bank_0_size */
         *nvmc_cfg = 2;  while (!*nvmc_ready) { }
         *nvmc_erase = XFW_SETTINGS;
         while (!*nvmc_ready) { }
