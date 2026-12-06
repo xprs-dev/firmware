@@ -111,6 +111,11 @@ typedef struct {
      * Returns 200, or 400/409 with the reason in [m]. NULL: answered 501.
      */
     int  (*zchan)(const char *lora, uint32_t until_s, bool act, char *m, int mcap);
+    /** A station with no clock takes its owner's (XPRS.md 11.10): called
+     *  with the `ts:` of a command whose signature verified against an
+     *  owner's key while the station had none, before it is judged again.
+     *  NULL: such a command is answered 408. */
+    void (*owner_clock)(const char *ts);
     /** Restart the station (cmd:zrestart), after the 202 has gone. NULL:
      *  answered 501. */
     void (*restart)(void);

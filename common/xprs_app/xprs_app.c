@@ -12784,6 +12784,7 @@ void xapp_run(const xapp_board_t *board)
         dc.zbearers = zapi_bearers;
         dc.restart = zapi_restart;
         dc.zchan = zapi_chan;
+        dc.owner_clock = clock_from_owner;
         xdiag_init(&dc);
     }
     /* Did the bootloader put us back? Then the update that asked for this

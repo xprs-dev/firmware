@@ -1347,6 +1347,18 @@ void xdiag_pump(uint32_t now_ms)
             int prev = 0;
             xprs_get_str(&p, "cmd", cmd, sizeof cmd);
             xauth_verdict_t v = xauth_check(&p, s_cfg.callsign, id, from, &prev);
+            /* 408 after the signature verified, and no clock to have judged
+             * it with: the owner's ts: is the best time this box can have
+             * (11.10). Learned, then judged again. */
+            if (v == XAUTH_408 && s_cfg.owner_clock &&
+                !(s_cfg.epoch_now ? s_cfg.epoch_now() : 0)) {
+                char ts[24] = "";
+                if (xprs_get_str(&p, "ts", ts, sizeof ts)) {
+                    s_cfg.owner_clock(ts);
+                    if (s_cfg.epoch_now && s_cfg.epoch_now())
+                        v = xauth_check(&p, s_cfg.callsign, id, from, &prev);
+                }
+            }
             ESP_LOGW(TAG, "cmd:%s from %s on %s -> verdict %d", cmd, from,
                      s_ask.bearer, (int)v);
             if (v == XAUTH_REPEAT) {
