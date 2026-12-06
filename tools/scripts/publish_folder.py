@@ -234,9 +234,26 @@ def main(argv):
     if not members:
         sys.exit(f"publish_folder: no board has an image in models/*/{sub}")
 
+    # The approvals as a file of the folder (docs/update-carriers.md 4.1):
+    # `<member name> <approval>` per line. A phone with no web reads the
+    # folder from the descriptions an archiver kept and fetches members by
+    # digest from whoever holds them; the approval (what an nRF52 checks,
+    # cmd:zfwsig) does not fit a description, so it travels as this member,
+    # fetched by digest like the images. Every line is the publisher's own
+    # signature, so the file needs no trust of its own. No `board`: readers
+    # that pick an image skip it.
+    apv_name = f"approvals-{channel}.txt"
+    apv_path = os.path.join(ROOT, "docs", apv_name)
+    with open(apv_path, "w") as f:
+        f.write("".join(f"{m['name']} {m['approval']}\n"
+                        for m in sorted(members, key=lambda m: m["name"].encode())))
+    members.append({"name": apv_name, "sha256": sha256_of(apv_path),
+                    "size": os.path.getsize(apv_path),
+                    "url": f"{RAW_URL}/docs/{apv_name}"})
+
     # The listing (7.7.2): XFL1, then `ref size name` sorted bytewise by name.
     rows = sorted(members, key=lambda m: m["name"].encode())
-    listing = "XFL1\n" + "".join(f"{file_ref(m['sha256'], 'bin')} {m['size']} {m['name']}\n" for m in rows)
+    listing = "XFL1\n" + "".join(f"{file_ref(m['sha256'], m['name'].rsplit('.', 1)[-1])} {m['size']} {m['name']}\n" for m in rows)
     listing_sha = hashlib.sha256(listing.encode()).hexdigest()
     with open(os.path.join(stage, "listing.xfl"), "w") as f:
         f.write(listing)
@@ -248,8 +265,9 @@ def main(argv):
                   f"count:{len(members)} size:{total} m:XPRS firmware {channel}")]
     for m in rows:
         wires.append(sign(xsign, priv,
-                          f"t:file f:{self_call} ts:{ts} file:{file_ref(m['sha256'], 'bin')} "
+                          f"t:file f:{self_call} ts:{ts} file:{file_ref(m['sha256'], m['name'].rsplit('.', 1)[-1])} "
                           f"size:{m['size']} tag:{channel} name:{m['name']}"))
+
 
     # Read back what was signed with the verifier the station uses.
     for w in wires:

@@ -173,6 +173,8 @@ jobs:
             [ -f "$z" ] && cp "$z" "mainrepo/$z"
           done
           cp docs/firmware.json mainrepo/docs/firmware.json
+          # The approvals, a member of the folder (update-carriers.md 4.1).
+          cp docs/approvals-*.txt mainrepo/docs/
           if [ "${{ steps.ver.outputs.channel }}" = stable ]; then
             cp docs/boards.json mainrepo/docs/boards.json
             cp index.html mainrepo/index.html
@@ -180,7 +182,7 @@ jobs:
           cd mainrepo
           git config user.name "xprs-release"
           git config user.email "release@xprs.dev"
-          git add -A models/*/prebuilt models/*/prebuilt-beta docs/firmware.json docs/boards.json index.html
+          git add -A models/*/prebuilt models/*/prebuilt-beta docs/firmware.json docs/approvals-*.txt docs/boards.json index.html
           git commit -q -m "firmware ${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.channel }}): images and the signed folder" || echo "nothing to commit"
           git push origin HEAD:main
       - name: Release

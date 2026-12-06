@@ -576,3 +576,32 @@ relay:, leaseVia:, lease:})`.
 Bench route (2026-12-06): the Pi's owner key (LAN) -> the C61 (phone,
 relays LAN -> Bluetooth as X1X270) -> the Heltec V3 X333SM (Bluetooth ->
 LoRa) -> the P1-Pro X3S7S8 (`ble_on no`, LoRa only).
+
+### 4.1 The sender with no web (2026-12-06)
+
+The phone that sends need not reach the web either. The folder is the
+publisher's signed `t:file` descriptions (7.7.3), and anybody may carry a
+signed original (12.9.1): every XPRS app mirrors the released images and
+keeps the descriptions in its own archive, so the phone beside it -- on
+Bluetooth only -- learns the folder and gets the bytes from it.
+
+- **The folder from the archivers.** `XprsFwUpdate.start` reads
+  `docs/firmware.json` over HTTPS; when it cannot, it asks the archivers
+  `cmd:history kind:file only:X1WATT` (core `XprsFetch.requestFiles`) and
+  picks the member from the descriptions that verify against the pinned
+  key (`XprsFileCatalog`, `xfwMeshMember`). A station that is no public
+  archiver answers too, with the descriptions of files it holds the bytes
+  of (`XprsHistoryServer`): a mirror is the natural answerer.
+- **The bytes by digest** from whoever holds them (`cmd:file`, the bulk
+  lane): the archiver that answered, the holders the file index knows, the
+  chosen archivers, every `m:try`. On the bench, 201 KB from the C61 to the
+  TANK2 over Bluetooth took 102 s.
+- **The approvals are a file of the folder.** A description with `apv:`
+  would be 264-273 bytes, so the release writes `approvals-<channel>.txt`
+  (`<member name> <approval>` per line, `docs/` beside `firmware.json`) and
+  describes it like an image. It is fetched by digest; each line is the
+  publisher's own signature, so it needs no trust of its own. Readers that
+  pick an image skip it (no `board`, not `.bin`).
+
+Nothing here is firmware's own: `XprsFileCatalog` serves any publisher's
+files (maps, app updates, wapps) the same way.
