@@ -1189,6 +1189,7 @@ static const char *ok_key(void)
 {
     return (s_board && s_board->raw_key) ? "Enter" : "OK";
 }
+static void lease_tick(void);     /* cmd:zchan's lease, see zapi_chan */
 static uint32_t now_ms(void);
 static bool s_display_up;   /* the panel and LVGL are alive */
 
@@ -2198,6 +2199,7 @@ static void carry_on_wire(const xprs_t *sp, const char *wire, int len, const cha
 { (void)sp; (void)wire; (void)len; (void)bearer; }
 static void carry_resume(void) { }
 static void carry_poll(void) { }
+static bool carry_active(void) { return false; }
 static int carry_status_json(char *out, size_t cap) { return snprintf(out, cap, "\"carry\":null"); }
 #endif /* CONFIG_XPRS_LORA */
 
