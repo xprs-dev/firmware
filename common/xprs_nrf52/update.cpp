@@ -116,6 +116,7 @@ static struct {
     uint8_t  erased[(XFW_STAGE_MAX / XFW_PAGE + 7) / 8];   /* staging pages wiped so far */
     uint32_t last_ms;
     char     from[16], id[8];
+    char     back[64];     /* " relay:B,A" when cmd:update came relayed (11.4) */
     xb_t    *bearer;
 } s_ses;
 
@@ -390,8 +391,14 @@ void xfw_init(const xfw_cfg_t *cfg, uint32_t boot_epoch)
 static void answer_f(xb_t *b, const char *to, const char *id, int code, const char *fields, const char *m)
 {
     char w[XPRS_MAX_WIRE + 1];
-    int n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d%s", s_cfg.call, to, id, code,
-                     xauth_back(id));    /* back the way it came (XPRS.md 11.4) */
+    /* Back the way it came (XPRS.md 11.4). The session's own lane -- zfwq,
+     * the install verdict -- is unsigned and never passes xauth_check, so
+     * it goes back the way the cmd:update that opened the session came,
+     * kept with the session rather than in xauth's eight-slot ring, which
+     * a long transfer's other commands would turn over. */
+    const char *back = xauth_back(id);
+    if (!back[0] && s_ses.open && s_ses.back[0] && to && !strcmp(to, s_ses.from)) back = s_ses.back;
+    int n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d%s", s_cfg.call, to, id, code, back);
     if (fields && fields[0]) n += snprintf(w + n, sizeof w - n - 70, " %s", fields);
     if (m && m[0]) n += snprintf(w + n, sizeof w - n - 70, " m:%s", m);
     if (n > XPRS_MAX_WIRE - 66) n = XPRS_MAX_WIRE - 66;
@@ -495,6 +502,7 @@ static int cmd_update(xb_t *b, const xprs_t *p, const char *from, const char *id
         s_lblob_due = true;
     snprintf(s_ses.from, sizeof s_ses.from, "%s", from);
     snprintf(s_ses.id, sizeof s_ses.id, "%s", id);
+    snprintf(s_ses.back, sizeof s_ses.back, "%s", xauth_back(id));
     snprintf(m, mcap, "send %lu zfw chunks of %d, then zfwsig", (unsigned long)s_ses.nchunks, XFW_CHUNK);
     return 202;
 }

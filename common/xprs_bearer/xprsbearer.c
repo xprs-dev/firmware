@@ -638,6 +638,12 @@ static bool xb_queue_push(xb_t *b, const char *wire, int len, const char *id,
 
 /* ── Offering a packet from another bearer ──────────────────────────────── */
 
+/* When a route last named this station (13.2.2): a LoRa lease taken for a
+ * transfer through here lasts while the transfer does. */
+static volatile uint32_t s_named_ms;
+
+uint32_t xb_named_relay_ms(void) { return s_named_ms; }
+
 static void xb_queue_relay(xb_t *b, const char *wire, int len, bool same_medium)
 {
     if (!b || !b->active || !wire || len <= 0 || len > XB_WIRE_MAX) return;
@@ -702,6 +708,7 @@ static void xb_queue_relay(xb_t *b, const char *wire, int len, bool same_medium)
         }
         if (!mine) return;
         b->declined--;   /* we are relaying it; not a decline */
+        s_named_ms = now ? now : 1;
     }
 
     char out[XB_WIRE_MAX + 1];

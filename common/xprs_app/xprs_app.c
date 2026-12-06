@@ -3266,17 +3266,22 @@ static void cmdset_apply(const char *wire, int len, const char *bearer)
     xprs_id_of(wire, len, id);
     if (!from[0] || !id[0]) return;
 
-    /* 11.4/11.9: not carried. A claim made from across the country is not
-     * a claim; `via:` is what says so. */
-    int vl = 0;
-    if (xprs_get(&p, "via", &vl)) {
-        ESP_LOGW(TAG, "cmd:set from %s ignored: carried", from);
-        return;
-    }
-
     char owner[80] = "";
     bool has_owner = xprs_get_str(&p, "owner", owner, sizeof owner);
     bool owned = pol_owned();
+
+    /* 11.9: only the first claim of a station nobody owns must be heard
+     * directly -- a claim made from across the country is not a claim, and
+     * `via:` is what says so. An owner's command through other stations is
+     * judged like a direct one (11.4) and answered back the way it came. */
+    int vl = 0;
+    if (xprs_get(&p, "via", &vl)) {
+        if (!owned) {
+            ESP_LOGW(TAG, "cmd:set from %s ignored: a first claim must be direct", from);
+            return;
+        }
+        xauth_note_back(&p);
+    }
     bool local = !strcmp(bearer, "ble") || !strcmp(bearer, "lan") ||
                  !strcmp(bearer, "espnow");
 
@@ -3798,9 +3803,9 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
                 break;                  /* a device cmd:set, not ours */
         }
         if (len > XPRS_MAX_WIRE) break;
-        /* A carried copy is refused anyway (11.4), and parked it held the
-         * one slot while the direct copy, a moment behind it, was dropped. */
-        if (xprs_get(&sp, "via", &vl)) break;
+        /* A relayed copy is judged like a direct one (11.4, cmdset_apply);
+         * the copies of one command are the same identifier, which the
+         * replay rule below and s_cmdset_last answer once. */
         /* A phone's advertisement repeats until the phone stops it: the
          * copies of a command just answered are not news. */
         char id[8];
@@ -5538,6 +5543,8 @@ static void status_task(void *arg)
         /* §23.7's deadline: the one thing that guarantees a station that moved
          * comes back. Cheap, so it runs on the fast tick, not the log's. */
         xprschan_tick();
+        /* cmd:zchan's lease ends here, whatever happens to the transfer. */
+        lease_tick();
         /* And the carousel, which only ever speaks into a silence. */
         echo_tick();
         /*
@@ -8462,6 +8469,80 @@ static void zapi_net_more(xz_t *z)
         xz_num(z, 80);
         xz_close(z);
     }
+}
+
+/* cmd:zchan for this station itself (update-carriers.md 2.3): the owner
+ * leases the LoRa radio to the `xprs` transfer channel for a transfer that
+ * passes through here -- a relay on a named route (XPRS.md 13.2.2) between
+ * the sender and a target that was leased the same way. Live, nothing
+ * written: back to the channel it was on at until:, after ten minutes with
+ * no route naming this station, or at any restart, whichever comes first.
+ * The deadline is local and taken at the move, so a station with no clock
+ * still comes home; until: can only shorten it. */
+#define LEASE_MAX_MS  (2u * 3600u * 1000u)
+#define LEASE_IDLE_MS (10u * 60u * 1000u)
+static struct {
+    volatile bool on, due;
+    xprslora_mode_t home;
+    uint32_t move_at_ms, since_ms, end_ms;
+} s_lease;
+
+static int zapi_chan(const char *lora, uint32_t until_s, bool act, char *m, int mcap)
+{
+    if (!s_board->lora) { snprintf(m, mcap, "no LoRa here"); return 409; }
+    if (strcmp(lora, "xprs") != 0) { snprintf(m, mcap, "lora:xprs is the only lease"); return 400; }
+    if (carry_active()) { snprintf(m, mcap, "carrying: the carrier moves itself"); return 409; }
+    uint32_t now = now_ms();
+    if (!act) {
+        snprintf(m, mcap, "%s", s_lease.on || s_lease.due ? "leased to xprs" : "on its own channel");
+        return 200;
+    }
+    uint32_t len_ms = LEASE_MAX_MS;
+    uint32_t ep = xst_epoch_now();
+    if (until_s && ep) {
+        if (until_s <= ep) { snprintf(m, mcap, "until: has passed"); return 400; }
+        uint64_t ask = (uint64_t)(until_s - ep) * 1000u;
+        if (ask < len_ms) len_ms = (uint32_t)ask;
+    }
+    if (!s_lease.on && !s_lease.due && xprslora_mode() == XPRSLORA_MODE_XPRS) {
+        snprintf(m, mcap, "already on xprs by configuration");
+        return 200;
+    }
+    s_lease.since_ms = now;
+    s_lease.end_ms = now + len_ms;
+    if (!s_lease.on) {
+        /* After the answer has left on the channel it was asked on. */
+        s_lease.move_at_ms = now + 3000;
+        s_lease.due = true;
+    }
+    snprintf(m, mcap, "on xprs for %lu min", (unsigned long)(len_ms / 60000u));
+    return 200;
+}
+
+static void lease_tick(void)
+{
+    uint32_t now = now_ms();
+    if (s_lease.due && (int32_t)(now - s_lease.move_at_ms) >= 0) {
+        s_lease.due = false;
+        s_lease.home = xprslora_mode();
+        if (xprslora_set_mode(XPRSLORA_MODE_XPRS) == ESP_OK) {
+            s_lease.on = true;
+            ESP_LOGW(TAG, "LoRa leased to xprs for %lu s (cmd:zchan)",
+                     (unsigned long)((s_lease.end_ms - now) / 1000u));
+        } else {
+            ESP_LOGW(TAG, "cmd:zchan: the radio would not move to xprs");
+        }
+    }
+    if (!s_lease.on) return;
+    uint32_t last = xb_named_relay_ms();
+    uint32_t busy = last && (int32_t)(last - s_lease.since_ms) > 0 ? last : s_lease.since_ms;
+    const char *why = (int32_t)(now - s_lease.end_ms) >= 0 ? "the lease ran out"
+                    : now - busy >= LEASE_IDLE_MS            ? "ten minutes without a route through here"
+                    : NULL;
+    if (!why) return;
+    s_lease.on = false;
+    xprslora_set_mode(s_lease.home);
+    ESP_LOGW(TAG, "LoRa back to %s: %s", xprslora_mode_name(s_lease.home), why);
 }
 
 static void zapi_restart(void)
@@ -12700,6 +12781,7 @@ void xapp_run(const xapp_board_t *board)
         dc.zstore_clear = true;
         dc.zbearers = zapi_bearers;
         dc.restart = zapi_restart;
+        dc.zchan = zapi_chan;
         xdiag_init(&dc);
     }
     /* Did the bootloader put us back? Then the update that asked for this

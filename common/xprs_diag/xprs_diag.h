@@ -102,6 +102,15 @@ typedef struct {
      * changed. NULL: the command is not answered (zcaps leaves it out).
      */
     int  (*zbearers)(const char *zd, const char *bearer, xz_t *z, char *m, int mcap);
+    /**
+     * cmd:zchan (update-carriers.md 2.3): lease the LoRa radio to [lora]
+     * (`xprs`) until [until_s] (epoch, 0 = the longest lease) -- live,
+     * nothing written, back to the configured channel at the end, after
+     * ten minutes without a transfer through this station, or at a
+     * restart. [act] is false for a repeat: say what is, change nothing.
+     * Returns 200, or 400/409 with the reason in [m]. NULL: answered 501.
+     */
+    int  (*zchan)(const char *lora, uint32_t until_s, bool act, char *m, int mcap);
     /** Restart the station (cmd:zrestart), after the 202 has gone. NULL:
      *  answered 501. */
     void (*restart)(void);

@@ -456,6 +456,10 @@ void xb_tick_all(uint32_t now_ms);
 
 /** Whether any task has claimed the job of calling xb_tick_all(). */
 bool xb_has_driver(void);
+
+/** The bearer clock (ops.now_ms) when a relay: path last named this station
+ *  as its next hop, on any bearer; 0 never. */
+uint32_t xb_named_relay_ms(void);
 void xb_set_driver(bool yes);
 
 /** Stations heard within [max_age_sec]. */

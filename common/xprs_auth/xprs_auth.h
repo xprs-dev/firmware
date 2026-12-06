@@ -85,6 +85,12 @@ void xauth_remember(const char *id, int code);
  */
 const char *xauth_back(const char *id);
 
+/** Remember the way back for [p] when it arrived relayed (`via:`), for the
+ *  commands that are not judged by xauth_check -- an update session's
+ *  unsigned chunks and queries, cmd:set -- so that their answers, too,
+ *  carry the reverse path as `relay:` (XPRS.md 11.4). */
+void xauth_note_back(const xprs_t *p);
+
 /**
  * Is [call] on the allow-list at all? For the HTTP door, which has a
  * callsign in a header rather than a packet in the air.

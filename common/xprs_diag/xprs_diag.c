@@ -556,7 +556,7 @@ have:
 enum { XD_NONE = 0, XD_DIAG, XD_CORE, XD_LOG,
        /* The owner's station API (docs/station-api.md); XD_ZPAGE is not a
         * command but the paging of their answers. */
-       XD_CAPS, XD_NET, XD_STORE, XD_BEARERS, XD_RESTART, XD_ZPAGE };
+       XD_CAPS, XD_NET, XD_STORE, XD_BEARERS, XD_CHAN, XD_RESTART, XD_ZPAGE };
 
 static struct {
     volatile bool pending;
@@ -584,6 +584,7 @@ static int cmd_code(const char *cmd)
     if (strcmp(cmd, "znet") == 0)  return XD_NET;
     if (strcmp(cmd, "zstore") == 0) return XD_STORE;
     if (strcmp(cmd, "zbearers") == 0) return XD_BEARERS;
+    if (strcmp(cmd, "zchan") == 0) return XD_CHAN;
     if (strcmp(cmd, "zrestart") == 0) return XD_RESTART;
     return XD_NONE;
 }
@@ -629,23 +630,34 @@ bool xdiag_park_parsed(const xprs_t *p, const char *wire, int len,
     if (!xprs_get_str(p, "cmd", cmd, sizeof cmd) || cmd[0] != 'z') return false;
     if (cmd_code(cmd) == XD_NONE) return false;
     if (!addressed_to_us(p)) return false;
-    /* A relayed copy (via:) can never be acted on -- the gate wants the ask
-     * direct -- and parked first it took the one slot from the direct copy
-     * landing a moment later: a station on the LAN that relays everything
-     * (a server, a phone) made asks go unanswered at random. */
-    {
-        int vlen = 0;
-        if (xprs_get(p, "via", &vlen)) return false;
-    }
+    /* A relayed copy (via:) is acted on like a direct one (XPRS.md 11.4,
+     * xauth_check), and answered back the way it came. */
     if (s_ask.pending) {
-        /* The same ask on a second bearer: a gateway airs on everything it
-         * has, so one command arrives two or three times. Answer on the
-         * quickest of them -- a page that could have taken eighteen seconds
-         * on ESP-NOW should not take two minutes on LoRa because the LoRa
-         * copy happened to land first. */
-        if (s_ask.len == len && memcmp(s_ask.wire, wire, (size_t)len) == 0 &&
-            bearer_rank(bearer) < bearer_rank(s_ask.bearer))
-            snprintf(s_ask.bearer, sizeof s_ask.bearer, "%s", bearer);
+        /* The same ask again: a gateway airs on everything it has, and a
+         * relay's copy differs only in via:, so one command arrives two or
+         * three times. Answer on the quickest of them -- a page that could
+         * have taken eighteen seconds on ESP-NOW should not take two
+         * minutes on LoRa because the LoRa copy happened to land first --
+         * and a direct copy over a relayed one, which needs no way back. */
+        xprs_t q;
+        char a[XPRS_ID_LEN], b[XPRS_ID_LEN];
+        if (xprs_parse(s_ask.wire, s_ask.len, &q)) {
+            xprs_id(&q, a);
+            xprs_id(p, b);
+            if (strcmp(a, b) == 0) {
+                bool relayed = xprs_get(&q, "via", NULL) != NULL;
+                bool direct  = xprs_get(p, "via", NULL) == NULL;
+                if (relayed && direct) {
+                    memcpy(s_ask.wire, wire, (size_t)len);
+                    s_ask.wire[len] = 0;
+                    s_ask.len = len;
+                    snprintf(s_ask.bearer, sizeof s_ask.bearer, "%s", bearer ? bearer : "lan");
+                } else if (relayed != direct &&      /* both direct, or both relayed */
+                           bearer_rank(bearer) < bearer_rank(s_ask.bearer)) {
+                    snprintf(s_ask.bearer, sizeof s_ask.bearer, "%s", bearer);
+                }
+            }
+        }
         return false;                         /* one in flight, like history */
     }
     memcpy(s_ask.wire, wire, (size_t)len);
@@ -1055,6 +1067,7 @@ static void zcaps_items(xz_t *z)
         xz_put(z, "cmd", always[i]);
     if (s_cfg.zstore) xz_put(z, "cmd", "zstore");
     if (s_cfg.zbearers) xz_put(z, "cmd", "zbearers");
+    if (s_cfg.zchan) xz_put(z, "cmd", "zchan");
     if (s_cfg.restart) xz_put(z, "cmd", "zrestart");
     if (s_cfg.zstore && s_cfg.zstore_limit) xz_put(z, "store", "limit");
     if (s_cfg.zstore && s_cfg.zstore_clear) xz_put(z, "store", "clear");
@@ -1211,6 +1224,23 @@ static void answer_zapi(const xprs_t *p, int c, const char *from,
         s_rst.magic = XD_RST_MAGIC;
         snprintf(s_rst.id, sizeof s_rst.id, "%s", id);
         s_restart_due = now_ms ? now_ms : 1;
+        return;
+    }
+    if (c == XD_CHAN) {
+        /* The LoRa channel lease (update-carriers.md 2.3): switch live,
+         * nothing written, back by itself. A repeat is answered with what
+         * the lease is now and changes nothing. */
+        char lora[16] = "", until[24] = "", m[64] = "";
+        int code = 501;
+        if (!s_cfg.zchan) {
+            snprintf(m, sizeof m, "no LoRa lease here");
+        } else {
+            xprs_get_str(p, "lora", lora, sizeof lora);
+            xprs_get_str(p, "until", until, sizeof until);
+            code = s_cfg.zchan(lora, until[0] ? xauth_ts_epoch(until) : 0, act, m, sizeof m);
+        }
+        air_result(from, bearer, id, code, NULL, m[0] ? m : NULL);
+        if (act) xauth_remember(id, code);
         return;
     }
     if (c == XD_BEARERS) {

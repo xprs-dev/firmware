@@ -169,6 +169,15 @@ static void test_destinations(void)
     c.named = true;
     CHECK(admit("t:command f:X1A d:X3FAR ts:" T0 " relay:X3ME cmd:zdiag", &c).shed == XQ_OK,
           "a command whose author named us next: a route, not a guess");
+    aired("t:command f:X1A d:X3FAR ts:" T0 " relay:X3ME cmd:zdiag", XQ_TXN, c.now_ms);
+    CHECK(admit("t:command f:X1A d:X3FAR ts:" T0 " relay:X3ME cmd:zdiag", &c).shed == XQ_OK,
+          "the same down the same route again: a resend, not an echo");
+    c.named = false;
+    g_here = true;
+    CHECK(admit("t:command f:X1A d:X3FAR ts:" T0 " relay:X3ME cmd:zdiag", &c).shed == XQ_AIRED,
+          "and without the route it is an echo, refused");
+    g_here = false;
+    c.named = true;
     c.named = false;
     g_here = true;
     CHECK(admit("t:command f:X1A d:X3FAR ts:" T0 " cmd:history", &c).shed == XQ_OK,

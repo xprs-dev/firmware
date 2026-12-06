@@ -393,7 +393,11 @@ static xq_decision_t decide(xq_t *q, const char *w, int len, const char *id,
     }
     char idb[XPRS_ID_LEN];
     if (!id && xprs_id_of(w, len, idb)) id = idb;
-    if (id && aired_recently(q, id_num(id), c->now_ms)) {
+    /* Not twice in half an hour (4.4) -- the echo of a popular packet. A
+     * copy the author sends again down a route that names us is a resend
+     * (a lost chunk, a second query), and the bearer's own one-minute ring
+     * still stops a storm. */
+    if (id && !c->named && aired_recently(q, id_num(id), c->now_ms)) {
         d.shed = XQ_AIRED;
         return d;
     }

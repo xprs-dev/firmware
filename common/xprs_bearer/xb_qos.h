@@ -132,7 +132,8 @@ typedef struct {
     bool     named;         /* relay: names this station next (XPRS.md 13.2.2):
                              * the author signed the path, so whether the
                              * destination was heard here is not a guess to
-                             * make -- NOT_HERE does not apply */
+                             * make -- NOT_HERE does not apply, nor the
+                             * half-hour AIRED rule (a resend down a route) */
     uint8_t  util_pct;
 } xq_ctx_t;
 

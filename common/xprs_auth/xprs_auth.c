@@ -217,6 +217,16 @@ static void note_back(const char *id, const char *via, int vlen)
     s_back_next = (s_back_next + 1) % 8;
 }
 
+void xauth_note_back(const xprs_t *p)
+{
+    int vlen = 0;
+    const char *via = p ? xprs_get(p, "via", &vlen) : NULL;
+    if (!via || vlen <= 0) return;
+    char vid[XPRS_ID_LEN];
+    xprs_id(p, vid);
+    note_back(vid, via, vlen);
+}
+
 const char *xauth_back(const char *id)
 {
     if (!id || !id[0]) return "";
@@ -254,15 +264,7 @@ xauth_verdict_t xauth_check(const xprs_t *p, const char *self_call,
      *    allow-list, window and identifier below; it proves who sent it,
      *    never who is in range, and nothing here acts on presence. Its
      *    answer, refusals included, goes back the way it came. */
-    {
-        int vlen = 0;
-        const char *via = xprs_get(p, "via", &vlen);
-        if (via && vlen > 0) {
-            char vid[XPRS_ID_LEN];
-            xprs_id(p, vid);
-            note_back(vid, via, vlen);
-        }
-    }
+    xauth_note_back(p);
 
     /* 3. Attributable and signed. */
     char from[16] = "";
