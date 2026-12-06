@@ -713,7 +713,15 @@ static void xb_queue_relay(xb_t *b, const char *wire, int len, bool same_medium)
 
     char out[XB_WIRE_MAX + 1];
     int n = xprs_append_via(wire, len, b->call, out, (int)sizeof out);
-    if (n <= 0) return;
+    if (n <= 0) {
+        /* Over 250 with us in via: (XPRS.md 4), or we are in it already.
+         * Said when a route named us: it is the sender's to fix, and
+         * silence here cost a bench afternoon. */
+        if (named)
+            XB_LOGI("%s: %s named us, not relayed -- %d bytes, no room for via:%s",
+                    b->ops.name ? b->ops.name : "?", id, len, b->call);
+        return;
+    }
 
     if (b->qos) {
         /* QoS.md 4.4/4.5: whether this bearer carries it at all. */

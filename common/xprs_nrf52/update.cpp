@@ -480,9 +480,21 @@ static int cmd_update(xb_t *b, const xprs_t *p, const char *from, const char *id
     xprs_get_str(p, "size", sizes, sizeof sizes);
     xprs_get_str(p, "sha", sha, sizeof sha);
     uint32_t size = (uint32_t)strtoul(sizes, NULL, 10);
+    /* sha: as 64 hex digits, or as 40 base85 characters (the chunks'
+     * alphabet) when the command has to leave room for a route's via:
+     * (XPRS.md 4: 250 bytes on every transport, update-carriers.md 4). */
+    uint8_t digest[32];
+    bool sha_ok = false;
+    if (strlen(sha) == 64) {
+        sha_ok = unhex(sha, digest, 32);
+    } else if (strlen(sha) == 40) {
+        uint32_t w[8];
+        sha_ok = xprssig_b85_decode(sha, 40, (uint8_t *)w, sizeof w) == 32;
+        if (sha_ok) memcpy(digest, w, 32);
+    }
     uint8_t pub[32];
     if (!publisher_key(pub))   { snprintf(m, mcap, "no firmware key pinned"); return 403; }
-    if (!ver[0] || !size || strlen(sha) != 64) { snprintf(m, mcap, "need ver: size: sha:"); return 400; }
+    if (!ver[0] || !size || !sha_ok) { snprintf(m, mcap, "need ver: size: sha:"); return 400; }
     if (strcmp(ver, XPRS_FW_VERSION) == 0) { snprintf(m, mcap, "already running %s", ver); return 200; }
     if (version_before(ver, XFW_FIRST_FWZ)) { snprintf(m, mcap, "%s predates the compressed slots; by cable only", ver); return 409; }
     if (size > XFW_STAGE_MAX)  { snprintf(m, mcap, "%lu bytes does not fit a %lu slot", (unsigned long)size, (unsigned long)XFW_STAGE_MAX); return 413; }
@@ -496,7 +508,7 @@ static int cmd_update(xb_t *b, const xprs_t *p, const char *from, const char *id
         s_ses.open = true;
         snprintf(s_ses.ver, sizeof s_ses.ver, "%s", ver);
         s_ses.size = size;
-        unhex(sha, s_ses.sha, 32);
+        memcpy(s_ses.sha, digest, 32);
         s_ses.nchunks = (size + XFW_CHUNK - 1) / XFW_CHUNK;
     }
     s_ses.last_ms = millis();
