@@ -535,14 +535,43 @@ direct one, and its answers carry the reverse path as `relay:` (firmware
 0.7.5, `xauth_back()`; core `xprsBackRelay`). Only the first claim of an
 unowned station must come unrelayed (11.9).
 
-So an owner reaches a station out of everybody's direct reach by naming the
-stations between in `relay:` (9.2.2): each one relays the command when it is
-the next name not yet in `via:`. For an update the owner relays two things
-to the carrier that is in LoRa reach of the target: the `cmd:zcarry`, and
-the target's `cmd:update` that the carrier holds and airs itself (2.2). The
-image never crosses the relays: the carrier fetches it from the publisher
-folder (`src:folder`) and spends its own airtime on the last hop, the slow
-one. A carrier with no internet needs `src:held` (not built yet, 2.10).
+**The relays only forward.** The image comes from the device that is online
+-- the owner's phone, or a desktop -- and goes to the target as ordinary
+packets down a signed route: `cmd:update`, the `cmd:zfw` chunks, `cmd:zfwsig`
+and the `cmd:zfwq` rounds of section 2.1, each with the same `relay:A,B`
+(9.2.2). Each station on the way relays a packet when it is the next name not
+yet in `via:`. Nothing in between stores the image, fetches it or needs the
+internet; a carrier (2.2) is a different thing, for a station with its own
+internet.
 
-Bench path (2026-12-06): the Pi's owner key (LAN) -> the C61 (phone) ->
-the Heltec V3 X333SM (LAN -> LoRa) -> the P1-Pro X3S7S8.
+What makes that work, and where:
+
+- **The route's leases first** (`cmd:zchan lora:xprs until:`, 2.3): the
+  target's, then each LoRa relay's from the target's end back, each down its
+  own part of the route -- moving a relay cuts off whoever is beyond it. An
+  ESP32 relay takes the lease like a target does (`xprs_diag` `zchan`,
+  `xprs_app` `zapi_chan`): live, nothing written, home at `until:`, after ten
+  minutes with no route naming it, or at a restart.
+- **LoRa QoS honours the route.** A transaction for a destination not heard
+  directly on LoRa is normally a guess and is not aired (`NOT_HERE`), and a
+  packet is not aired twice in half an hour (`AIRED`). When `relay:` names
+  this station next, the author chose the route: neither applies (the
+  bearer's one-minute ring still stops a storm). A station on Meshtastic's
+  channel keeps its presence off LoRa, so without this a route to it could
+  never be crossed.
+- **Answers go back down the route.** The session's own lane (`zfwq`, the
+  install verdict) is unsigned and never passes `xauth_check`; the nRF52
+  session keeps the way its `cmd:update` came and answers down it.
+- **Every `zfwq` has its own `ts:`**, so each round is a new identifier that
+  the relays pass.
+- **Pacing.** A chunk with its route is ~245 bytes, 0.42 s on `xprs` (SF7);
+  the relay's 360 s an hour sets the rate (`xfwRouteChunksPerSecond`, one
+  every five seconds): a 200 KB image is about two hours. What is lost,
+  `zfwq` asks again.
+
+Core: `XfwSender(relay:, lease:)`, `XprsFwUpdate.start({via: "route",
+relay:, leaseVia:, lease:})`.
+
+Bench route (2026-12-06): the Pi's owner key (LAN) -> the C61 (phone,
+relays LAN -> Bluetooth as X1X270) -> the Heltec V3 X333SM (Bluetooth ->
+LoRa) -> the P1-Pro X3S7S8 (`ble_on no`, LoRa only).
