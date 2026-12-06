@@ -169,7 +169,8 @@ session is filled by XBLOB (`docs/ble5-gatt.md`), gated on the session's sha.
 ### 2.2 The carrier
 
 **What the owner sends to the carrier** (an owner z-command; signed; 11.4 in
-full: direct bearer or Reticulum, allow-list, 300 s window):
+full: allow-list, 300 s window; direct, over Reticulum, or relayed through
+stations the owner names in `relay:`, section 4):
 
 ```
 t:command f:<owner> d:<carrier> ts:<now> cmd:zcarry to:<target> r:<id of the target's cmd:update> bearer:lora|ble src:folder|held apv:<60> sig:<60>
@@ -526,12 +527,22 @@ the desk on USB with its console logged.
 
 ---
 
-## 4. Open decision: more than one hop
+## 4. More than one hop (decided 2026-12-06)
 
-Today a target must be in **direct** reach of the carrier on the chosen
-bearer: the carrier airs the target's command itself, and our stations act
-on no command that arrived with `via:` (`xprs_auth.c:215`; the spec itself
-allows a relay hop, 11.4). Reaching a station only a
-third party's repeater hears needs a decision for the spec: whether a
-`cmd:update`, which is bound to one exact image by `sha:` and to five minutes
-by `ts:`, may be accepted although it arrived relayed. Direct reach first.
+XPRS.md 11.4 and 11.8: relaying is not carrying. A command that arrived
+through other stations, with `via:`, is checked and acted on exactly like a
+direct one, and its answers carry the reverse path as `relay:` (firmware
+0.7.5, `xauth_back()`; core `xprsBackRelay`). Only the first claim of an
+unowned station must come unrelayed (11.9).
+
+So an owner reaches a station out of everybody's direct reach by naming the
+stations between in `relay:` (9.2.2): each one relays the command when it is
+the next name not yet in `via:`. For an update the owner relays two things
+to the carrier that is in LoRa reach of the target: the `cmd:zcarry`, and
+the target's `cmd:update` that the carrier holds and airs itself (2.2). The
+image never crosses the relays: the carrier fetches it from the publisher
+folder (`src:folder`) and spends its own airtime on the last hop, the slow
+one. A carrier with no internet needs `src:held` (not built yet, 2.10).
+
+Bench path (2026-12-06): the Pi's owner key (LAN) -> the C61 (phone) ->
+the Heltec V3 X333SM (LAN -> LoRa) -> the P1-Pro X3S7S8.
