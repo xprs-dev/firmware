@@ -285,12 +285,17 @@ bool nst_clock_set(uint32_t epoch, const char *source)
 }
 
 /* No RTC: the clock is whatever the newest signed owner command says (11.4),
- * forward only, or a better source through nst_clock_set(). */
+ * forward only, or a better source through nst_clock_set(). A relayed copy
+ * counts too (11.4: relaying is not carrying): the owner signed its ts:, and
+ * forward-only means a late copy can never pull the clock back. Skipping
+ * them left a P1 whose clock was learned from a phone's re-aired command
+ * (~100 s old) refusing every fresh relayed command as "from the future"
+ * (2026-12-06), with nothing relayed able to put it right. */
 void nst_clock_learn(const xprs_t *p)
 {
     char from[16] = "", ts[24] = "";
     if (!xprs_get_str(p, "f", from, sizeof from) || !xprs_get_str(p, "ts", ts, sizeof ts)) return;
-    if (xprs_get(p, "sig", NULL) == NULL || xprs_get(p, "via", NULL) != NULL) return;
+    if (xprs_get(p, "sig", NULL) == NULL) return;
     uint8_t pub[32];
     if (!xauth_owner_key_of(from, pub) || !xprsid_verify(p, pub)) return;
     nst_clock_set(nst_ts_to_epoch(ts), from);
