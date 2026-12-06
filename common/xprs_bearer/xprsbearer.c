@@ -685,8 +685,10 @@ static void xb_queue_relay(xb_t *b, const char *wire, int len, bool same_medium)
      * one relay standing and which one is a matter of whose random wait was
      * shortest. This is how a sender gets a particular second hop instead. */
     xprs_t rp;
+    bool named = false;
     if (xprs_parse(wire, len, &rp) && xprs_has_relay(&rp)) {
         bool mine = xprs_relay_next_is(&rp, b->call);
+        named = mine;
         /* Said out loud, rate-limited. "Why did my station not repeat that"
          * is otherwise unanswerable from outside, and the first bench run of
          * this gate was spent guessing at exactly that. */
@@ -710,8 +712,16 @@ static void xb_queue_relay(xb_t *b, const char *wire, int len, bool same_medium)
         /* QoS.md 4.4/4.5: whether this bearer carries it at all. */
         xq_ctx_t c;
         xb_qos_ctx(b, wire, len, now, &c);
+        c.named = named;
         xq_decision_t d = xq_admit(b->qos, wire, len, id, &c, true);
-        if (d.shed != XQ_OK) return;
+        if (d.shed != XQ_OK) {
+            /* Said when the author named us: a refused route is otherwise
+             * silent, and the next question is always "why not". */
+            if (named)
+                XB_LOGI("%s: %s named us, not relayed -- %s",
+                        b->ops.name ? b->ops.name : "?", id, xq_shed_name(d.shed));
+            return;
+        }
         xb_queue_push(b, out, n, id, now, &d, &c);
         return;
     }

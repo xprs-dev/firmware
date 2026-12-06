@@ -129,6 +129,10 @@ typedef struct {
     bool     own;           /* signed by this station */
     bool     first;         /* its author is in the policy's first: */
     uint8_t  stations;      /* heard directly here in ten minutes */
+    bool     named;         /* relay: names this station next (XPRS.md 13.2.2):
+                             * the author signed the path, so whether the
+                             * destination was heard here is not a guess to
+                             * make -- NOT_HERE does not apply */
     uint8_t  util_pct;
 } xq_ctx_t;
 

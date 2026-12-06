@@ -381,7 +381,12 @@ static xq_decision_t decide(xq_t *q, const char *w, int len, const char *id,
     if (!c->budget_ms) return d;
 
     /* ── Constrained bearers only from here ── */
-    if (cls == XQ_TXN &&
+    /* A transaction for somebody not heard here is a guess at their range,
+     * and LoRa does not air guesses -- unless the author named this station
+     * as the next hop (13.2.2): then it is a route, and the author's to make.
+     * A station on Meshtastic's channel keeps its presence off LoRa, so
+     * without this a named path through it could never be crossed. */
+    if (cls == XQ_TXN && !c->named &&
         !(dest[0] && (!q->hooks.heard_here || q->hooks.heard_here(dest)))) {
         d.shed = XQ_NOT_HERE;
         return d;

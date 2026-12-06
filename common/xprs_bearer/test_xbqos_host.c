@@ -166,6 +166,10 @@ static void test_destinations(void)
           "a command for nobody on LoRa");
     CHECK(admit("t:command f:X1A cmd:history", &c).shed == XQ_NOT_HERE,
           "a command for nobody at all");
+    c.named = true;
+    CHECK(admit("t:command f:X1A d:X3FAR ts:" T0 " relay:X3ME cmd:zdiag", &c).shed == XQ_OK,
+          "a command whose author named us next: a route, not a guess");
+    c.named = false;
     g_here = true;
     CHECK(admit("t:command f:X1A d:X3FAR ts:" T0 " cmd:history", &c).shed == XQ_OK,
           "a command for somebody heard here");
