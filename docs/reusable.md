@@ -594,3 +594,17 @@ reuse potential.
   `xauth_check`. Every builder of a `t:result` appends it after `code:`, so
   answers retrace the road the command took (XPRS.md 11.4). A new answer
   builder must do the same. Host test: `common/xprs_auth/test_xauth_relay_host.sh`.
+- `xauth_note_back(p)` (`common/xprs_auth`, 2026-12-06): remembers the reverse
+  route of a command that a module checks itself (not through `xauth_check`),
+  so `xauth_back()` finds it later. A new gate in front of commands calls it.
+- `xb_named_relay_ms()` (`xprsbearer.c`): when a route last named this
+  station. Anything that should stay on while it relays (a lease, a radio
+  kept awake) reads it instead of keeping its own timer.
+- The lease pattern (`zapi_chan` + `lease_tick` in `xprs_app.c`, the
+  nRF52's in `update.cpp`): a live change with an end time and an idle
+  time, nothing written, checked once in the status task, back home by
+  itself. Reuse it for any temporary radio or mode change an owner asks for.
+- `XfwSender(relay:, lease:)` / `XprsFwUpdate` `via:"route"` (core): the
+  image sent from the online device down a signed route; the relays only
+  forward. `longestWire` refuses at the start a route whose `via:` would not
+  fit 250 bytes -- reuse it for any long-running sender down a route.
