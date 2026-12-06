@@ -124,6 +124,11 @@ static struct {
 #define XFW_LORA_IDLE_MS (6u * 3600u * 1000u)   /* a LoRa session waits out a carrier's ledger */
 #define LEASE_MAX_S      (2u * 3600u)
 #define LEASE_IDLE_MS    (10u * 60u * 1000u)
+/* Before the session opens: down a route the other stations take their
+ * leases after this one (the far end first, update-carriers.md 4), each
+ * through a phone that may miss a copy and resend a couple of minutes
+ * later, so the cmd:update can be twenty minutes behind the lease. */
+#define LEASE_WAIT_MS    (30u * 60u * 1000u)
 static xblob_t *s_lb;                    /* the image on XPRS LoRa: claimed at the first
                                           * LoRa session (6 KB), never on a board that
                                           * wired no LoRa lane (the T1000-E's RAM is full) */
@@ -495,6 +500,7 @@ static int cmd_update(xb_t *b, const xprs_t *p, const char *from, const char *id
         s_ses.nchunks = (size + XFW_CHUNK - 1) / XFW_CHUNK;
     }
     s_ses.last_ms = millis();
+    s_lease_frame_ms = s_ses.last_ms;     /* the session is the lease's business */
     s_ses.bearer = b;
     /* Heard on XPRS LoRa from a carrier: the image may come as XBLOB-L. Our
      * START(tag), right after this 202, is how the carrier learns it. */
@@ -875,7 +881,8 @@ void xfw_tick(uint32_t now_ms, bool radio_up)
     }
     if (s_lease) {
         uint32_t ep = xauth_platform_now();
-        if ((ep && ep >= s_lease_end_epoch) || now_ms - s_lease_frame_ms > LEASE_IDLE_MS) {
+        if ((ep && ep >= s_lease_end_epoch) ||
+            now_ms - s_lease_frame_ms > (s_ses.open ? LEASE_IDLE_MS : LEASE_WAIT_MS)) {
             Serial.println("update: channel lease over -- back to the configured channel");
             s_lease = false;
             if (s_cfg.chan) s_cfg.chan(false);

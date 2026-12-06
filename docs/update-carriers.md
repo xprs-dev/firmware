@@ -281,7 +281,8 @@ t:command f:<owner> d:<target> ts:<now> cmd:zchan lora:xprs until:<ts> sig:<60>
 The target answers 200 on its current channel, switches live (no reboot,
 nothing written to its configuration), and returns to its configured mode at
 `until:` (at most 2 h ahead), or after **10 minutes without a transfer frame
-for its session**, or at any reboot — whichever comes first. A renewed
+for its session** (30 minutes before the session opens: down a route the
+relays are leased after the target, update-carriers.md 4), or at any reboot — whichever comes first. A renewed
 `cmd:zchan` extends it. The carrier sends the `cmd:zchan` together with the
 `cmd:update` (the owner signs both), switches itself to `xprs` the same way,
 and goes back to its own configured mode when the transfer ends or stalls.
