@@ -165,3 +165,10 @@ LINUX   192.168.178.102 84B t:message f:X3GSLC ... via:X54W6W,X3WWAJ m:chain tes
 T-Deck → LoRa → SenseCAP → BLE5 → T-Dongle → WiFi/LAN → Linux, 1.4 s, the
 `via:` path naming each hop. Twice.
 
+
+## Turning Bluetooth off (`ble_on`)
+
+`cfg set ble_on no` keeps the SoftDevice down at the next boot, as `ble_on`
+does on the ESP32 boards: the station then speaks LoRa only (a hop that must
+be proven on LoRa, a pole nobody walks by). It stays reachable over LoRa and
+over USB, where `cfg set ble_on yes` brings Bluetooth back.

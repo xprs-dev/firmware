@@ -1361,7 +1361,17 @@ static void station_setup(void)
         .chan = p1_chan,
     };
     xfw_init(&k_xfw, nst_boot_epoch());
-    ble_begin();
+    /* `ble_on` as on the ESP32 boards (xprs_app.c): a station that should
+     * speak LoRa only -- a hop that must be proven on LoRa, a pole where
+     * nobody walks by. Still reachable over LoRa and USB, where
+     * `cfg set ble_on yes` brings it back. */
+    {
+        const char *bo = xcfg_get("ble_on", "yes");
+        if (bo[0] == 'n' || bo[0] == '0' || !strcmp(bo, "off") || !strcmp(bo, "false"))
+            Serial.printf("ble: off by configuration (ble_on = %s)\n", bo);
+        else
+            ble_begin();
+    }
 
     /* The watchdog: a station that hangs on a pole reboots itself, and a
      * new image that hangs three times is put back (update.cpp). 60 s,

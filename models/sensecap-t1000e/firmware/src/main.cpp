@@ -1305,7 +1305,17 @@ static void station_setup(void)
         .board = FW_BOARD, .call = nst_call(), .sign = nst_sign, .flush = bearers_flush,
     };
     xfw_init(&k_xfw, nst_boot_epoch());
-    ble_begin();
+    /* `ble_on` as on the ESP32 boards (xprs_app.c): a station that should
+     * speak LoRa only -- a hop that must be proven on LoRa, a pole where
+     * nobody walks by. Still reachable over LoRa and USB, where
+     * `cfg set ble_on yes` brings it back. */
+    {
+        const char *bo = xcfg_get("ble_on", "yes");
+        if (bo[0] == 'n' || bo[0] == '0' || !strcmp(bo, "off") || !strcmp(bo, "false"))
+            Serial.printf("ble: off by configuration (ble_on = %s)\n", bo);
+        else
+            ble_begin();
+    }
 
     NRF_WDT->CONFIG = WDT_CONFIG_SLEEP_Msk;
     NRF_WDT->CRV = 60 * 32768;
