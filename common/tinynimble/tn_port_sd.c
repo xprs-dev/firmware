@@ -230,6 +230,7 @@ tn_err_t tn_adv_configure(const tn_adv_cfg_t *cfg)
 }
 
 static size_t s_adv_len;
+static volatile uint16_t s_conn;   /* defined with the link state below */
 static uint32_t adv_apply(const uint8_t *ad, size_t len)
 {
     memcpy(s_adv_buf, ad, len);
@@ -244,8 +245,16 @@ static uint32_t adv_apply(const uint8_t *ad, size_t len)
      * one-set station lends its set to now and then (ble5-gatt.md). */
     bool legacy = (s_adv.props & TN_ADV_PROP_LEGACY) != 0;
     if (legacy && len > 31) return NRF_ERROR_INVALID_LENGTH;
+    /* One peripheral link at a time (periph_role_count 1): while a peer
+     * holds it, a connectable set cannot start (NRF_ERROR_CONN_COUNT) and
+     * every frame aired meanwhile was lost -- the station's answers too.
+     * On the bench a phone sending firmware held the link and never heard
+     * the P1-Pro say what it was missing (2026-12-07). While linked the
+     * frame goes out non-connectable; link_down() puts the door back. */
+    bool connectable = (s_adv.props & TN_ADV_PROP_CONNECTABLE) &&
+                       s_conn == BLE_CONN_HANDLE_INVALID;
     p.properties.type = legacy ? BLE_GAP_ADV_TYPE_CONNECTABLE_SCANNABLE_UNDIRECTED
-        : (s_adv.props & TN_ADV_PROP_CONNECTABLE)
+        : connectable
         ? BLE_GAP_ADV_TYPE_EXTENDED_CONNECTABLE_NONSCANNABLE_UNDIRECTED
         : BLE_GAP_ADV_TYPE_EXTENDED_NONCONNECTABLE_NONSCANNABLE_UNDIRECTED;
     p.interval      = s_adv.itvl_min ? s_adv.itvl_min : 0x100;
@@ -447,8 +456,11 @@ static void link_down(uint16_t conn, uint8_t reason)
      * 4.4.2.4), and nothing here restarted it -- so after the first caller
      * hung up the station was undialable until its next beacon happened to
      * rewrite the advert (minutes). Put the door back now. */
-    if (s_adv_configured && !s_adv_on && s_adv_len > 0 &&
+    if (s_adv_configured && s_adv_len > 0 &&
         (s_adv.props & TN_ADV_PROP_CONNECTABLE)) {
+        /* What aired during the link went out non-connectable (adv_apply):
+         * replace it with the connectable set. */
+        if (s_adv_on) { sd_ble_gap_adv_stop(s_adv_handle); s_adv_on = false; }
         if (adv_apply(s_adv_buf, s_adv_len) == 0 &&
             sd_ble_gap_adv_start(s_adv_handle, CONN_CFG_TAG) == 0)
             s_adv_on = true;
