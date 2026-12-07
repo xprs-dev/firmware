@@ -501,6 +501,30 @@ int xprs_append_via(const char *wire, int len, const char *self,
     return encode_ex(&p, false, "via", nv, out, cap);
 }
 
+int xprs_carry(const char *wire, int len, const char *self,
+               char *out, int cap)
+{
+    if (len < 0 || len + 1 > cap) return -1;
+    xprs_t p;
+    int vl = 0;
+    if (self && self[0] && xprs_parse(wire, len, &p) &&
+        !(xprs_get(&p, "via", &vl) && vl > 0)) {
+        /* Unmarked: ours (xprs_append_via refuses the author), or somebody
+         * else's that leaves with this station in via:. No relay budget
+         * applies: the path is empty. */
+        char tmp[XPRS_MAX_WIRE + 1];
+        int n = xprs_append_via(wire, len, self, tmp, (int)sizeof tmp);
+        if (n > 0 && n <= XPRS_MAX_WIRE && n + 1 <= cap) {
+            memcpy(out, tmp, n);
+            out[n] = 0;
+            return n;
+        }
+    }
+    if (out != wire) memmove(out, wire, len);
+    out[len] = 0;
+    return len;
+}
+
 /* ---- where a station is (15.1, 6.2.1) ------------------------------- */
 const uint32_t xprs_pos_ranges_m[XPRS_POS_RANGES] = {100000, 10000, 1000, 100, 10};
 

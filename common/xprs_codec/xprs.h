@@ -206,6 +206,20 @@ bool xprs_is_unissued(const char *call, int len);
 int xprs_append_via(const char *wire, int len, const char *self,
                     char *out, int cap);
 
+/* [wire] as this station passes on a packet it is not relaying hop by hop:
+ * a cmd:history replay, a copy kept and aired again (the echo carousel), a
+ * deposit made for a visitor, held mail released, a bridge onto Reticulum
+ * (XPRS.md 11.2.1 and "What a station passes on for somebody else says
+ * so"). Somebody else's packet with no via: leaves with [self] in it, so a
+ * listener does not read its author as standing here; our own packets and
+ * ones already marked leave as they are (a marked one already says it was
+ * carried, and no relay budget applies to a replay). Always writes the wire
+ * to send into [out]: the original when it cannot be marked (it does not
+ * parse, or the mark would not fit XPRS_MAX_WIRE). Returns its length, or
+ * -1 when [cap] cannot hold even the original. */
+int xprs_carry(const char *wire, int len, const char *self,
+               char *out, int cap);
+
 /* ---- where a station is (sections 15.1, 6.2.1) -------------------------
  * The ranges an owner picks from, in metres, coarsest first: each leaves one
  * more decimal readable. 100 km is the default. The same list and rule as

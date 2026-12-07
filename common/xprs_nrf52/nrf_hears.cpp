@@ -11,10 +11,25 @@
 extern "C" {
 #include "xprs.h"
 #include "xprsbearer.h"
+#include "xprs_auth.h"
 #include "lr_worth.h"
 }
 
 static struct { char call[10]; uint32_t t_ms, ble_ms, lora_ms; } s_hears[NHR_MAX];
+
+/* First-hand: no via: and, with a clock, composed in the last ten minutes.
+ * An older build replays its archive unmarked, and a replay says what its
+ * author said, not that its author is in front of this radio (XPRS.md,
+ * "Being told about a packet is not hearing its author"). */
+static bool first_hand(const xprs_t *p)
+{
+    if (xprs_via_count(p) != 0) return false;
+    uint32_t now = nst_now();
+    char ts[24];
+    if (!now || !xprs_get_str(p, "ts", ts, sizeof ts)) return true;
+    uint32_t said = xauth_ts_epoch(ts);
+    return !said || (now > said ? now - said : said - now) <= 600;
+}
 
 uint64_t nhr_peer_of(const char *wire, int len, bool *direct)
 {
@@ -22,7 +37,7 @@ uint64_t nhr_peer_of(const char *wire, int len, bool *direct)
     char from[10] = "";
     if (direct) *direct = false;
     if (!xprs_parse(wire, len, &p) || !xprs_get_str(&p, "f", from, sizeof from) || !from[0]) return 0;
-    if (direct) *direct = xprs_via_count(&p) == 0;
+    if (direct) *direct = first_hand(&p);
     uint64_t h = 1469598103934665603ULL;
     for (const char *c = from; *c; c++) { h ^= (uint8_t)*c; h *= 1099511628211ULL; }
     return h ? h : 1;
@@ -32,7 +47,7 @@ void nhr_touch(const char *wire, int len, bool ble)
 {
     xprs_t p;
     char from[10] = "";
-    if (!xprs_parse(wire, len, &p) || xprs_via_count(&p) != 0) return;
+    if (!xprs_parse(wire, len, &p) || !first_hand(&p)) return;
     if (!xprs_get_str(&p, "f", from, sizeof from) || !from[0] || strcmp(from, nst_call()) == 0) return;
     uint32_t now = millis();
     int slot = -1, oldest = 0;

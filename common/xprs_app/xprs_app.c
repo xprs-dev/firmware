@@ -2252,8 +2252,10 @@ static uint32_t s_via_nofit;     /* visitors' packets aired without via: for wan
 /* 12.8.3 step 1: a directed packet a served visitor wrote is copied to
  * this station's archivers once nothing has acknowledged it for half a
  * minute -- the browser is the station that leaves, and a retry ladder on
- * a page that was closed cannot help. The copy is the author's bytes,
- * unchanged, no via: (a deposit is not a relay). Four slots, ~1 KB,
+ * a page that was closed cannot help. The copy is the author's bytes with
+ * this station in via: (XPRS.md, "What a station passes on for somebody
+ * else says so": a deposit for a visitor is named there; unmarked, it put
+ * the visitor in reach of the archiver it was left with). Four slots, ~1 KB,
  * claimed with the archive's buffers; a fifth before the first is due
  * takes the oldest's place. */
 #define VDEP_N 4
@@ -2293,7 +2295,10 @@ static void vdep_tick(void)
         if (!s_vdep[i].due_s || now_s < s_vdep[i].due_s) continue;
         if (!xprsrns_is_up()) continue;          /* keep it until there is a path */
         if (!(s_vdep[i].id[0] && acked_has(s_vdep[i].id))) {
-            xprsrns_deposit(s_vdep[i].wire, s_vdep[i].len);
+            char dep[XPRS_MAX_WIRE + 1];
+            int dl = xprs_carry(s_vdep[i].wire, s_vdep[i].len, s_call,
+                                dep, (int)sizeof dep);
+            if (dl > 0) xprsrns_deposit(dep, dl);
             ESP_LOGI(TAG, "deposited a visitor's %dB packet with the archivers (12.8.3)",
                      s_vdep[i].len);
         }
@@ -3866,6 +3871,18 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
         if (!xprs_get_str(&sp, "f", from, sizeof from) || !from[0]) break;
         if (strcasecmp(from, s_call) == 0) break;
         if (xprs_get_str(&sp, "via", via, sizeof via)) break; /* direct only */
+        /* And composed in the last ten minutes: an older build replays its
+         * archive unmarked, and a replay says what its author said, not that
+         * its author is in front of this radio (XPRS.md, "Being told about a
+         * packet is not hearing its author"). Only with a clock. */
+        {
+            char ts[24];
+            uint32_t ep = xst_epoch_now();
+            if (ep && xprs_get_str(&sp, "ts", ts, sizeof ts)) {
+                uint32_t said = xauth_ts_epoch(ts);
+                if (said && (ep > said ? ep - said : said - ep) > 600) break;
+            }
+        }
         uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
 
         /* Our own radio is its own witness (36.9.4): no via:, no signature
@@ -4360,9 +4377,14 @@ static void echo_keep(const char *wire, int len)
     for (int i = 0; i < s_echo_n; i++)
         if (strcmp(s_echo[i].id, id) == 0) return;      /* already held */
 
-    memcpy(s_echo[s_echo_w].wire, wire, (size_t)len);
-    s_echo[s_echo_w].wire[len] = 0;
-    s_echo[s_echo_w].len = len;
+    /* Kept as it will be aired again: somebody else's packet with this
+     * station in via: (XPRS.md, "What a station passes on for somebody
+     * else says so"). Aired as heard, an echo made every listener read the
+     * author as standing next to it. */
+    int kl = xprs_carry(wire, len, s_call, s_echo[s_echo_w].wire,
+                        (int)sizeof s_echo[s_echo_w].wire);
+    if (kl <= 0) return;
+    s_echo[s_echo_w].len = kl;
     snprintf(s_echo[s_echo_w].id, sizeof s_echo[s_echo_w].id, "%s", id);
     s_echo_w = (s_echo_w + 1) % ECHO_N;
     if (s_echo_n < ECHO_N) s_echo_n++;
@@ -4610,7 +4632,16 @@ static void bridge_out(const char *wire, int len, from_t from)
     if (from != FROM_LORA && bridge && lora_ok)
         xprslora_offer(wire, len);
     if (from != FROM_BLE  && bridge) xprsble_offer(wire, len);
-    if (from != FROM_RNS  && bridge && !local) xprsrns_send(wire, len);
+    if (from != FROM_RNS  && bridge && !local) {
+        /* Relayed like on every other bearer: with this station in via:
+         * (section 9). The radio legs append it in xb_offer; this one sent
+         * the wire as heard, and a station behind the internet read a board's
+         * neighbours as heard first-hand. Refused (a loop, a spent budget,
+         * our own heard back) is not bridged at all, as on the radios. */
+        char rel[XPRS_MAX_WIRE + 1];
+        int rn = xprs_append_via(wire, len, s_call, rel, (int)sizeof rel);
+        if (rn > 0 && rn <= XPRS_MAX_WIRE) xprsrns_send(rel, rn);
+    }
     /* And to the other network on this radio, whichever it is: each
      * decides for itself what it can carry (a message, not sealed, not
      * local) and never takes back what came from it. Only the running
@@ -9473,7 +9504,13 @@ static void idx_answer_history(const char *ask_wire, int ask_len,
     for (int i = 0; i < s_page->n; i++) {
         vTaskDelay(pdMS_TO_TICKS(1500));
         esp_task_wdt_reset();
-        reply_air(bearer, from, s_page->wire[i], s_page->len[i]);
+        /* The record with this station in via: (11.2.1): outside the
+         * signature and the identifier, and what tells a listener the
+         * author is not here. Ours leave as they are. */
+        char rec[XPRS_MAX_WIRE + 1];
+        int rl = xprs_carry(s_page->wire[i], s_page->len[i], s_call,
+                            rec, (int)sizeof rec);
+        if (rl > 0) reply_air(bearer, from, rec, rl);
     }
     vTaskDelay(pdMS_TO_TICKS(1500));
     idx_result(bearer, from, cmdid, s_page->more ? 206 : 200);

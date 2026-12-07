@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <time.h>
 
 #include "xprs_station.h"
 #include "xprs.h"
@@ -283,6 +284,35 @@ static void test_direct_only(void)
     CHECK(n == 0, "nobody heard yet");
     CHECK(total == 0, "and peers says so, got %d", total);
     CHECK(calls[0] == 0 && q[0] == 0, "both buffers cleared");
+}
+
+/* A replay from an older build: no via:, but composed long ago. It says what
+ * its author said, not that its author is here (XPRS.md, "Being told about a
+ * packet is not hearing its author"); a fresh one from the author's own
+ * radio still counts. */
+static void test_stale_replay(void)
+{
+    reset();
+    time_t now = time(NULL);
+    char w[160], ts[24];
+    struct tm tm;
+    time_t old = now - 3 * 86400;
+    gmtime_r(&old, &tm);
+    strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tm);
+    snprintf(w, sizeof w, "t:message f:X1OLD1 ts:%s m:days ago", ts);
+    xst_ingest(w, (int)strlen(w), "lan", 0);
+    CHECK(!xst_heard_direct("X1OLD1", "lan", 600),
+          "an unmarked replay of an old packet is not a hearing");
+    gmtime_r(&now, &tm);
+    strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tm);
+    snprintf(w, sizeof w, "t:message f:X1NEW1 ts:%s m:now", ts);
+    xst_ingest(w, (int)strlen(w), "lan", 0);
+    CHECK(xst_heard_direct("X1NEW1", "lan", 600),
+          "a fresh packet from its own radio is");
+    snprintf(w, sizeof w, "t:message f:X1VIA1 ts:%s via:X3HOME m:now", ts);
+    xst_ingest(w, (int)strlen(w), "lan", 0);
+    CHECK(!xst_heard_direct("X1VIA1", "lan", 600),
+          "a fresh one somebody passed on is not");
 }
 
 /* ── A full table, which is the case the hardware cannot make ───────────── */
@@ -662,6 +692,7 @@ int main(void)
     test_tier3();
     test_bearers();
     test_direct_only();
+    test_stale_replay();
     test_full_table();
     test_one_row_per_station();
     test_chat_peers();

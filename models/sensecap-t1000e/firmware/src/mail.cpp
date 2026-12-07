@@ -300,11 +300,14 @@ void mail_tick(void)
         int out[XMB_PAGE_OUT];
         int n = xmb_due(&s_mb, s_dq[i].call, millis(), nst_now(), out, XMB_PAGE_OUT);
         for (int k = 0; k < n; k++) {
-            char w[XPRS_MAX_WIRE + 1];
+            char w[XPRS_MAX_WIRE + 1], c[XPRS_MAX_WIRE + 1];
             int len = xmb_read(&s_mb, out[k], w, sizeof w);
-            if (len > 0 && xb_send(s_dq[i].b, w, len)) {
+            /* Held mail leaves with this mailbox in via: (12.8.1): the
+             * recipient's neighbours must not read the writer as here. */
+            if (len > 0) len = xprs_carry(w, len, s_cfg.self, c, sizeof c);
+            if (len > 0 && xb_send(s_dq[i].b, c, len)) {
                 xmb_aired(&s_mb, out[k], millis());
-                Serial.printf("mail: to %s %.60s\n", s_dq[i].call, w);
+                Serial.printf("mail: to %s %.60s\n", s_dq[i].call, c);
             }
         }
         s_dq[i].b = NULL;

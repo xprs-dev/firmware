@@ -560,6 +560,16 @@ bool xst_ingest_parsed_ex(const xprs_t *p, const char *bearer, int rssi,
      * chain's tail is kept so the distance can be added up (xst_dev_path). */
     char via[XST_VIA_LEN];
     int hops = via_tail(p, via, sizeof via) + (hops_more > 0 ? hops_more : 0);
+    /* An unmarked packet composed more than ten minutes ago is a replay (an
+     * older build re-airs its archive without via:): it says what its author
+     * said, not that its author is here (XPRS.md, "Being told about a packet
+     * is not hearing its author"). No row, so it is in neither hears: nor
+     * the in-range count. Only with a clock on both ends. */
+    int vlen = 0;
+    if (hops == 0 && !xprs_get(p, "via", &vlen) && ep) {
+        uint32_t said = chat_ts_epoch(p);
+        if (said && (ep > said ? ep - said : said - ep) > 600) return true;
+    }
     /* A repeater of the other network, named by the bridge, is the relay
      * the wire could not write. */
     if (hops_more > 0 && !via[0] && relay && relay[0])

@@ -145,6 +145,30 @@ int main(void)
      * xprs_relay_limit): three hops of BLE5 is a corridor. */
     CHECK(xprs_append_via(hop3, l3, "X1AAAA", tmp, sizeof tmp) > 0,
           "a message must still relay at three hops");
+    /* 3b. xprs_carry: a replay, an echo, a deposit or a release of somebody
+     * else's packet says who passed it on (11.2.1); our own and already
+     * marked packets leave as they are; no relay budget applies. */
+    {
+        char out[XPRS_MAX_WIRE + 1];
+        const char *theirs = "t:identity f:X1FAR1 ts:2026-12-07_20:00:00 k:npub1x";
+        int n = xprs_carry(theirs, (int)strlen(theirs), "X3SQS6", out, sizeof out);
+        CHECK(n > 0 && strstr(out, " via:X3SQS6") != NULL,
+              "a replay of somebody else's packet must carry via:");
+        char id1[XPRS_ID_LEN], id2[XPRS_ID_LEN];
+        xprs_t pa, pb;
+        CHECK(xprs_parse(theirs, (int)strlen(theirs), &pa) && xprs_parse(out, n, &pb),
+              "carried copy must parse");
+        xprs_id(&pa, id1); xprs_id(&pb, id2);
+        CHECK(strcmp(id1, id2) == 0, "carrying must not change the identifier");
+        const char *mine = "t:observation f:X3SQS6 ts:2026-12-07_20:00:00 m:hi";
+        n = xprs_carry(mine, (int)strlen(mine), "x3sqs6", out, sizeof out);
+        CHECK(n == (int)strlen(mine) && strcmp(out, mine) == 0,
+              "our own packet leaves as it is");
+        const char *marked = "t:message f:X1FAR1 via:A1,B2,C3,D4,E5,F6,G7,H8,I9 m:x";
+        n = xprs_carry(marked, (int)strlen(marked), "X3SQS6", out, sizeof out);
+        CHECK(n == (int)strlen(marked) && strcmp(out, marked) == 0,
+              "an already marked packet leaves as it is, budget or not");
+    }
     const char *spent = "t:message f:X1QZ3N via:A1,B2,C3,D4,E5,F6,G7,H8,I9 m:x";
     CHECK(xprs_append_via(spent, (int)strlen(spent), "J1", tmp, sizeof tmp) == -1,
           "nine-hop budget not refused");
