@@ -845,7 +845,19 @@ bool xfw_handle(xb_t *b, const xprs_t *p)
         answer(b, from, id, 408, m);
         return true; }
     case XAUTH_429:    answer(b, from, id, 429, "busy"); return true;
-    case XAUTH_REPEAT: answer(b, from, id, prev, "repeat"); return true;
+    case XAUTH_REPEAT:
+        /* zdiag only reads: a second copy (its first answer lost, or heard
+         * again by another road) is answered with the facts again, as the
+         * ESP32's xprs_diag does. "repeat" alone told the owner nothing,
+         * and the Devices page kept showing the version before an update. */
+        if (strcmp(cmd, "zdiag") == 0) {
+            char m[200] = "";
+            int code = cmd_zdiag(m, sizeof m);
+            answer_f(b, from, id, code, m, NULL);
+            return true;
+        }
+        answer(b, from, id, prev, "repeat");
+        return true;
     case XAUTH_OK:     break;
     }
     char m[200] = "";

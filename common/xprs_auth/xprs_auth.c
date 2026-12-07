@@ -188,9 +188,25 @@ void xauth_remember(const char *id, int code)
 
 /* The road back for the commands lately heard relayed (XPRS.md 11.4): by
  * identifier, " relay:<last via>,...,<first via>", so an answer built
- * anywhere -- now or after a long install -- names the reverse path. */
-static struct { char id[XPRS_ID_LEN]; char back[64]; } s_back[8];
+ * anywhere -- now or after a long install -- names the reverse path.
+ * A command whose own copy was heard too, straight from its author, is
+ * answered straight back: the author is in reach, and a relay is one more
+ * hop that may lose the answer (a P1-Pro answered its owner's zdiag
+ * through a station the owner's phone never heard back from). */
+static struct { char id[XPRS_ID_LEN]; char back[64]; bool direct; } s_back[8];
 static int s_back_next;
+
+static int back_slot(const char *id)
+{
+    for (int i = 0; i < 8; i++)
+        if (strcmp(s_back[i].id, id) == 0) return i;
+    int i = s_back_next;
+    s_back_next = (s_back_next + 1) % 8;
+    snprintf(s_back[i].id, sizeof s_back[i].id, "%s", id);
+    s_back[i].back[0] = 0;
+    s_back[i].direct = false;
+    return i;
+}
 
 static void note_back(const char *id, const char *via, int vlen)
 {
@@ -210,28 +226,30 @@ static void note_back(const char *id, const char *via, int vlen)
     }
     rev[n] = 0;
     if (n <= 7) return;
-    for (int i = 0; i < 8; i++)
-        if (strcmp(s_back[i].id, id) == 0) { snprintf(s_back[i].back, sizeof s_back[i].back, "%s", rev); return; }
-    snprintf(s_back[s_back_next].id, sizeof s_back[s_back_next].id, "%s", id);
-    snprintf(s_back[s_back_next].back, sizeof s_back[s_back_next].back, "%s", rev);
-    s_back_next = (s_back_next + 1) % 8;
+    int i = back_slot(id);
+    if (!s_back[i].direct) snprintf(s_back[i].back, sizeof s_back[i].back, "%s", rev);
 }
 
 void xauth_note_back(const xprs_t *p)
 {
+    if (!p) return;
     int vlen = 0;
-    const char *via = p ? xprs_get(p, "via", &vlen) : NULL;
-    if (!via || vlen <= 0) return;
+    const char *via = xprs_get(p, "via", &vlen);
     char vid[XPRS_ID_LEN];
     xprs_id(p, vid);
-    note_back(vid, via, vlen);
+    if (via && vlen > 0) { note_back(vid, via, vlen); return; }
+    /* Heard straight from its author: answered straight back, whatever
+     * copy came first or comes later. */
+    int i = back_slot(vid);
+    s_back[i].back[0] = 0;
+    s_back[i].direct = true;
 }
 
 const char *xauth_back(const char *id)
 {
     if (!id || !id[0]) return "";
     for (int i = 0; i < 8; i++)
-        if (strcmp(s_back[i].id, id) == 0) return s_back[i].back;
+        if (strcmp(s_back[i].id, id) == 0) return s_back[i].direct ? "" : s_back[i].back;
     return "";
 }
 

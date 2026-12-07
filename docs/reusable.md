@@ -593,7 +593,9 @@ reuse potential.
   relayed command's `via:` as ` relay:...`, remembered by identifier by
   `xauth_check`. Every builder of a `t:result` appends it after `code:`, so
   answers retrace the road the command took (XPRS.md 11.4). A new answer
-  builder must do the same. Host test: `common/xprs_auth/test_xauth_relay_host.sh`.
+  builder must do the same. Once any copy of the command was heard straight
+  from its author it is "" for good: the answer goes straight back (2026-12-07).
+  Host test: `common/xprs_auth/test_xauth_relay_host.sh`.
 - `xauth_note_back(p)` (`common/xprs_auth`, 2026-12-06): remembers the reverse
   route of a command that a module checks itself (not through `xauth_check`),
   so `xauth_back()` finds it later. A new gate in front of commands calls it.

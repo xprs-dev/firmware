@@ -91,6 +91,30 @@ int main(void)
     CHECK(gate(r, id2, &prev) == XAUTH_REPEAT && prev == 202 && strcmp(id, id2) == 0,
           "a second copy by another road is a repeat");
 
+    /* The author heard straight after a relay's copy: the answer goes
+     * straight back, not by the relay (a P1-Pro's zdiag answer went through
+     * a station the phone never heard back from). */
+    g_now += 1;
+    signed_command(w, sizeof w, call, "", "zdiag", priv);
+    relayed(r, sizeof r, w, "X3SQS6");
+    CHECK(gate(r, id, &prev) == XAUTH_OK, "the relayed copy first");
+    CHECK(strcmp(xauth_back(id), " relay:X3SQS6") == 0, "answered by the relay for now: '%s'", xauth_back(id));
+    xauth_remember(id, 200);
+    CHECK(gate(w, id2, &prev) == XAUTH_REPEAT && strcmp(id, id2) == 0, "the direct copy is the same command");
+    CHECK(strcmp(xauth_back(id), "") == 0, "and now it is answered straight back: '%s'", xauth_back(id));
+    relayed(r, sizeof r, w, "X3SEP2");
+    gate(r, id2, &prev);
+    CHECK(strcmp(xauth_back(id), "") == 0, "a later relayed copy does not take it back: '%s'", xauth_back(id));
+
+    /* Direct first, relayed after: straight back too. */
+    g_now += 1;
+    signed_command(w, sizeof w, call, "", "zcore", priv);
+    CHECK(gate(w, id, &prev) == XAUTH_OK, "direct first");
+    xauth_remember(id, 200);
+    relayed(r, sizeof r, w, "X3SQS6");
+    gate(r, id2, &prev);
+    CHECK(strcmp(xauth_back(id), "") == 0, "the relay's copy after it changes nothing: '%s'", xauth_back(id));
+
     /* Relayed with no path asked for (section 9 relays): acted on too. */
     g_now += 1;
     signed_command(w, sizeof w, call, "", "zchan", priv);
