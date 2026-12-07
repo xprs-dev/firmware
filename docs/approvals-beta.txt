@@ -1,0 +1,9 @@
+epaper-1in54-0.7.7.bin #o(@[u+I2.1S>m&i#)=lUx67s%XwAjh6aFw@UNSO1@5ct%B_aj5[Yx^M.iu^
+esp32c3-mini-0.7.7.bin 6I?unmoAM*zxsJx!*8mGB+va+R4nNw4IeD_Q8?N(N#xJ#S(dnED%$HAsB.)*
+generic-0.7.7.bin SM!8@2myYCCCLrD2t>$g%<o#d==y+mE]4UsAl.5)8v3]n#mlgI>/m!di331K
+heltec-v3-0.7.7.bin e3@?4?h66eeV9TV.8#3F3JfW-m!4=q0FT(N>*j*;PZX*2w*gJ@@S*WzDsBa?
+m5stack-core-0.7.7.bin TBUu&pofP-JgZ6.-[#D?P$KkrQBRn_3q2x&rSLQ.qM2&;UgI&tvOfawMA!f@
+sensecap-p1-pro-0.7.7.bin A2*_5.u]3*HL;&Em&mxbb-OPw=MTM>g-%]/FgRkLJy8a.1nT7$+h_yq[114o
+sensecap-t1000e-0.7.7.bin *vwoz9C[nc/*l_OIXf=_Gh>L86U63x)3.nmtE;k1lnOaBC-K)so%4;OykR!4
+tdeck-0.7.7.bin v+hy3m22vig(zSq(CI8f1fkhxp;Ds.&mMycRrEThlmbEI2]Q7=Nrh-NP)UAv
+tdongle-s3-0.7.7.bin f3]KP3Id@FkWg%[rFW,Ni*Y^xEg4Ai2[6nvDR=MU67x/1R.acTIUp]XlJ/9e
