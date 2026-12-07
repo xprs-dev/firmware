@@ -3871,25 +3871,27 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
         if (!xprs_get_str(&sp, "f", from, sizeof from) || !from[0]) break;
         if (strcasecmp(from, s_call) == 0) break;
         if (xprs_get_str(&sp, "via", via, sizeof via)) break; /* direct only */
-        /* And composed in the last ten minutes: an older build replays its
-         * archive unmarked, and a replay says what its author said, not that
-         * its author is in front of this radio (XPRS.md, "Being told about a
-         * packet is not hearing its author"). Only with a clock. */
-        {
-            char ts[24];
-            uint32_t ep = xst_epoch_now();
-            if (ep && xprs_get_str(&sp, "ts", ts, sizeof ts)) {
-                uint32_t said = xauth_ts_epoch(ts);
-                if (said && (ep > said ? ep - said : said - ep) > 600) break;
-            }
-        }
         uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
 
         /* Our own radio is its own witness (36.9.4): no via:, no signature
          * needed, and it is what makes a callsign this station's business
          * at all. Debounced inside the component -- every beacon from every
-         * neighbour arrives here. */
-        xgossip_note_direct(s_goss, from, s_call, bearer, now_s);
+         * neighbour arrives here. Only when composed in the last ten
+         * minutes: an older build replays its archive unmarked, and a replay
+         * says what its author said, not that its author is in front of
+         * this radio (XPRS.md, "Being told about a packet is not hearing its
+         * author"). The 36.8.1 release below keeps its own gate (no via:):
+         * a recipient whose clock is off must still get its mail. */
+        {
+            char ts[24];
+            uint32_t ep = xst_epoch_now();
+            bool stale = false;
+            if (ep && xprs_get_str(&sp, "ts", ts, sizeof ts)) {
+                uint32_t said = xauth_ts_epoch(ts);
+                stale = said && (ep > said ? ep - said : said - ep) > 600;
+            }
+            if (!stale) xgossip_note_direct(s_goss, from, s_call, bearer, now_s);
+        }
         /* A browser visitor's packet echoed back off the LAN socket: their
          * mail is handed over through the page (api_heard), and a re-air on
          * the LAN would reach every station but them. */
