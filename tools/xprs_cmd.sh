@@ -67,7 +67,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     case " $seen " in *" $key "*) continue;; esac
     seen="$seen $key"
     code=$(echo "$w" | sed -n 's/.* code:\([0-9]*\).*/\1/p')
-    # sig: sits before m: (the signer splices it there), so strip it anywhere
+    # sig: follows m: now (section 4), before m: on older stations: strip it anywhere
     body=$(echo "$w" | sed 's/^t:result f:[^ ]* d:[^ ]* \(ts:[^ ]* \)\?r:[0-9a-f]* //; s/ sig:[^ ]*//')
     echo "$code : $body"
     case $code in 200|4??|5??) done_code=1;; esac

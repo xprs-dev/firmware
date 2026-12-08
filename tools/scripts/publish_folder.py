@@ -132,13 +132,9 @@ def sha256_of(path):
 
 def sign(xsign, priv, line):
     """`sig:` for a packet: over the packet without sig:/via: (XPRS.md 9.1),
-    placed before m: because m: stays last (section 4)."""
+    placed after the message: a packet ends m:, sig:, via: (section 4)."""
     sig = subprocess.run([xsign, priv, line], capture_output=True, text=True, check=True).stdout.strip()
-    if " m:" in line:
-        head, m = line.split(" m:", 1)
-        wire = f"{head} sig:{sig} m:{m}"
-    else:
-        wire = f"{line} sig:{sig}"
+    wire = f"{line} sig:{sig}"
     if len(wire.encode()) > PACKET_MAX:
         sys.exit(f"publish_folder: a description does not fit a packet: {wire}")
     return wire

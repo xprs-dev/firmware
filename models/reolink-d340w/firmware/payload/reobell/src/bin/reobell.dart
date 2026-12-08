@@ -8,7 +8,7 @@
 /// Modes:
 ///   reobell keygen                       generate the device key, print callsign+npub
 ///   reobell callsign                     print this device's callsign + npub
-///   reobell sign-send "<wire>" [addr...] sign a wire (t: first, m: last) and broadcast
+///   reobell sign-send "<wire>" [addr...] sign a wire (t: first; m:, sig:, via: last) and broadcast
 ///   reobell identity [addr...]           build+sign+broadcast the presence t:identity
 ///   reobell run                          the daemon: watch the door, air what
 ///                                        happens, serve the still (see below)
@@ -117,7 +117,8 @@ DevKey _loadKey() {
 }
 
 /// Signs [p] in place per XPRS section 9.1: sha256 of the packet without
-/// sig:/via:, short-Schnorr, base85, inserted as sig: before any m:.
+/// sig:/via:, short-Schnorr, base85, written as sig: after the message and
+/// before any via: (section 4).
 XprsPacket signPacket(XprsPacket p, BigInt d) {
   final text = p.without(kIdExcluded).encode();
   final digest = NostrCrypto.sha256Bytes(Uint8List.fromList(utf8.encode(text)));

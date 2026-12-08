@@ -3,8 +3,9 @@
  *
  * The parse loop below reproduces XprsPacket.parse decision-for-decision.
  * Two rules are load-bearing and easy to lose in a rewrite:
- *   1. `m:` is recognised AT A TOKEN START and swallows the rest of the
- *      packet, spaces and colons included. Nothing after it is a field.
+ *   1. `m:` is recognised AT A TOKEN START and runs to the end of the
+ *      packet, spaces and colons included, less a final ` sig:` and then
+ *      ` via:` (section 4: message, signature, via). Written in that order.
  *   2. A malformed token (no colon, colon first, bad key) is SKIPPED, never
  *      fatal — design rule 8. The only non-XPRS outcome is no leading `t:`.
  * Byte scanning is exact here: 0x20 and 0x3A never occur inside a multibyte
@@ -33,6 +34,42 @@ bool xprs_looks_like(const uint8_t *wire, int len)
     return memchr(wire, 0x1F, len) == NULL;
 }
 
+/* sig:'s value: no space, at least 40 characters (60, or 80 from a web
+ * NOSTR signer). */
+static bool sig_ok(const char *v, int n)
+{
+    if (n < 40) return false;
+    for (int i = 0; i < n; i++) if (v[i] == ' ') return false;
+    return true;
+}
+
+/* via:'s value: callsigns separated by commas. */
+static bool via_ok(const char *v, int n)
+{
+    if (n < 1 || v[0] == ',' || v[n - 1] == ',') return false;
+    for (int i = 0; i < n; i++) {
+        char c = v[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '/' ||
+                  (c == ',' && v[i - 1] != ',');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* Where " <key>:<value>" ends the text [from, end) with a value [ok] accepts:
+ * the offset of its space, or -1. */
+static int trailer_at(const char *w, int from, int end, const char *key,
+                      bool (*ok)(const char *, int))
+{
+    for (int j = end - 1; j >= from; j--) {
+        if (w[j] != ' ') continue;
+        if (j + 5 > end || memcmp(w + j + 1, key, 3) != 0 || w[j + 4] != ':') return -1;
+        return ok(w + j + 5, end - j - 5) ? j : -1;
+    }
+    return -1;
+}
+
 bool xprs_parse(const char *wire, int len, xprs_t *out)
 {
     out->n = 0;
@@ -41,12 +78,30 @@ bool xprs_parse(const char *wire, int len, xprs_t *out)
 
     int i = 0;
     while (i < len) {
-        /* m: at a token start: the value runs to the end of the packet. */
+        /* m: at a token start: the message, followed by nothing but sig:
+         * and then via: (section 4), which are read off the end. A packet
+         * of the earlier order (sig:/via: ahead of m:) has neither there,
+         * and its message runs to the end as before. */
         if (i + 2 <= len && wire[i] == 'm' && wire[i + 1] == ':') {
-            if (out->n >= XPRS_MAX_FIELDS) return false;
+            int mend = len;
+            const char *via = NULL, *sig = NULL;
+            int via_len = 0, sig_len = 0;
+            int at = trailer_at(wire, i + 2, mend, "via", via_ok);
+            if (at >= 0) { via = wire + at + 5; via_len = mend - at - 5; mend = at; }
+            at = trailer_at(wire, i + 2, mend, "sig", sig_ok);
+            if (at >= 0) { sig = wire + at + 5; sig_len = mend - at - 5; mend = at; }
+            if (out->n + 1 + (sig ? 1 : 0) + (via ? 1 : 0) > XPRS_MAX_FIELDS) return false;
             xprs_field_t *f = &out->f[out->n++];
             f->key = wire + i; f->klen = 1;
-            f->val = wire + i + 2; f->vlen = (uint16_t)(len - i - 2);
+            f->val = wire + i + 2; f->vlen = (uint16_t)(mend - i - 2);
+            if (sig) {
+                f = &out->f[out->n++];
+                f->key = sig - 4; f->klen = 3; f->val = sig; f->vlen = (uint16_t)sig_len;
+            }
+            if (via) {
+                f = &out->f[out->n++];
+                f->key = via - 4; f->klen = 3; f->val = via; f->vlen = (uint16_t)via_len;
+            }
             break;
         }
         int end = i;
@@ -107,10 +162,31 @@ void xprs_type(const xprs_t *p, char *out, int cap)
     out[vl] = 0;
 }
 
-/* Encode [p], skipping fields for which skip() says so, optionally replacing
- * the first [rep_key] field's value with [rep_val] (or inserting a new field
- * before m: when [rep_key] is absent). The single writer under encode, id and
- * append_via, so there is exactly one canonical form. Returns length or -1. */
+/* Encode [p], leaving out sig: and via: when [skip_sig_via], optionally
+ * replacing the first [rep_key] field's value with [rep_val] (or adding it
+ * when absent). The order is section 4's: every other field as it stands,
+ * then m:, then sig:, then via: (the one part nobody signs, last so a relay
+ * appends to it). The single writer under encode, id and append_via, so
+ * there is exactly one canonical form. Returns length or -1. */
+static bool put_field(char *out, int cap, int *n, const char *k, int kl,
+                      const char *v, int vl)
+{
+    if (*n + (*n ? 1 : 0) + kl + 1 + vl > cap - 1) return false;
+    if (*n) out[(*n)++] = ' ';
+    memcpy(out + *n, k, kl); *n += kl;
+    out[(*n)++] = ':';
+    memcpy(out + *n, v, vl); *n += vl;
+    return true;
+}
+
+static int rank_of(const char *k, int kl)
+{
+    if (kl == 1 && k[0] == 'm') return 1;
+    if (kl == 3 && memcmp(k, "sig", 3) == 0) return 2;
+    if (kl == 3 && memcmp(k, "via", 3) == 0) return 3;
+    return 0;
+}
+
 static int encode_ex(const xprs_t *p, bool skip_sig_via,
                      const char *rep_key, const char *rep_val,
                      char *out, int cap)
@@ -119,49 +195,27 @@ static int encode_ex(const xprs_t *p, bool skip_sig_via,
     bool replaced = false;
     int rep_klen = rep_key ? (int)strlen(rep_key) : 0;
     int rep_vlen = rep_val ? (int)strlen(rep_val) : 0;
+    int rep_rank = rep_key ? rank_of(rep_key, rep_klen) : -1;
 
-    for (int i = 0; i < p->n; i++) {
-        const xprs_field_t *f = &p->f[i];
-        if (skip_sig_via && (key_is(f, "sig") || key_is(f, "via"))) continue;
-
-        /* A new field is inserted BEFORE m:, which must stay last or
-         * everything after it reads as message text (XprsPacket.with_). */
-        if (rep_key && !replaced && key_is(f, "m") &&
-            !(f->klen == (uint16_t)rep_klen &&
-              memcmp(f->key, rep_key, rep_klen) == 0)) {
-            bool present = false;
-            for (int j = i; j < p->n; j++)
-                if (key_is(&p->f[j], rep_key)) { present = true; break; }
-            if (!present) {
-                if (n + (n ? 1 : 0) + rep_klen + 1 + rep_vlen > cap - 1) return -1;
-                if (n) out[n++] = ' ';
-                memcpy(out + n, rep_key, rep_klen); n += rep_klen;
-                out[n++] = ':';
-                memcpy(out + n, rep_val, rep_vlen); n += rep_vlen;
+    for (int rank = 0; rank <= 3; rank++) {
+        if (skip_sig_via && rank >= 2) break;
+        for (int i = 0; i < p->n; i++) {
+            const xprs_field_t *f = &p->f[i];
+            if (rank_of(f->key, f->klen) != rank) continue;
+            const char *v = f->val;
+            int vl = f->vlen;
+            if (rep_key && !replaced && f->klen == (uint16_t)rep_klen &&
+                memcmp(f->key, rep_key, rep_klen) == 0) {
+                v = rep_val; vl = rep_vlen;
                 replaced = true;
             }
+            if (!put_field(out, cap, &n, f->key, f->klen, v, vl)) return -1;
         }
-
-        const char *v = f->val;
-        int vl = f->vlen;
-        if (rep_key && !replaced && f->klen == (uint16_t)rep_klen &&
-            memcmp(f->key, rep_key, rep_klen) == 0) {
-            v = rep_val; vl = rep_vlen;
+        /* A new field goes at the end of its own place. */
+        if (rep_key && !replaced && rep_rank == rank) {
+            if (!put_field(out, cap, &n, rep_key, rep_klen, rep_val, rep_vlen)) return -1;
             replaced = true;
         }
-        if (n + (n ? 1 : 0) + f->klen + 1 + vl > cap - 1) return -1;
-        if (n) out[n++] = ' ';
-        memcpy(out + n, f->key, f->klen); n += f->klen;
-        out[n++] = ':';
-        memcpy(out + n, v, vl); n += vl;
-    }
-    /* No m: and the key was new: append at the end (with_'s at<0 branch). */
-    if (rep_key && !replaced) {
-        if (n + (n ? 1 : 0) + rep_klen + 1 + rep_vlen > cap - 1) return -1;
-        if (n) out[n++] = ' ';
-        memcpy(out + n, rep_key, rep_klen); n += rep_klen;
-        out[n++] = ':';
-        memcpy(out + n, rep_val, rep_vlen); n += rep_vlen;
     }
     out[n] = 0;
     return n;

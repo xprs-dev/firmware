@@ -37,14 +37,16 @@ int xprsid_sign(char *wire, int len, int cap, const uint8_t priv[32])
         return len;
     }
 
-    char *m = strstr(wire, " m:");
-    if (m) {
-        /* Insert before the message, keeping m: last. */
-        int head = (int)(m - wire);
+    /* Section 4: the signature follows the message; only via: (unsigned,
+     * appended by relays) may come after it. */
+    char *v = NULL;
+    for (char *q = strstr(wire, " via:"); q; q = strstr(q + 1, " via:")) v = q;
+    if (v && !strchr(v + 1, ' ')) {
+        int head = (int)(v - wire);
         char tail[XPRS_MAX_WIRE + 1];
         int taillen = len - head;
         if (taillen < 0 || taillen > (int)sizeof tail - 1) return len;
-        memcpy(tail, m, (size_t)taillen);
+        memcpy(tail, v, (size_t)taillen);
         tail[taillen] = 0;
         int n = snprintf(wire + head, (size_t)(cap - head), " sig:%s%s", b85, tail);
         return (n > 0) ? head + n : len;

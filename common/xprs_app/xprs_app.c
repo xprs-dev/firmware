@@ -11041,9 +11041,8 @@ named_done:
          * for the same reason the ask above is: ui_task has 6 KB and
          * secp256k1 wants several of them.
          *
-         * The field order is the one the station's own web page fixed, and
-         * it matters: sig: is spliced in before m:, and m: runs to the end
-         * of the packet, so anything after it would be swallowed. */
+         * The field order is section 4's: the message, then sig: (appended
+         * by xid_sign), then via: if a relay ever adds one. */
         if (s_outbox.full) {
             char ts[24];
             time_t t2 = time(NULL);
@@ -11532,7 +11531,7 @@ static bool api_send_wire(const char *wire, int len, const char *bearer,
     bool mail = false;
     if (strcmp(stype, "message") == 0 || strcmp(stype, "file") == 0) {
         /* d: found in the header without a second parse on this stack (two
-         * are on it already): a field before m:, which is always last. */
+         * are on it already): a field before m: (section 4: only sig: and via: follow it). */
         for (int i = 0; i + 3 < len; i++) {
             if (wire[i] != ' ') continue;
             if (wire[i + 1] == 'm' && wire[i + 2] == ':') break;

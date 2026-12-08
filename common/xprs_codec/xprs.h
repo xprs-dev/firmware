@@ -198,7 +198,7 @@ bool xprs_is_foreign_call(const char *call, int len);
  * it may never be originated onto licensed spectrum (section 6.4.1). */
 bool xprs_is_unissued(const char *call, int len);
 
-/* Rebuild [wire] with [self] appended to via: (created before m: when absent),
+/* Rebuild [wire] with [self] appended to via: (created at the very end, after m: and sig:, when absent),
  * which is what a relay transmits (section 13). Neither the identifier nor a
  * signature changes — both are computed with via: removed. Returns the new
  * length, or -1 when relaying is forbidden (self already in the path, the

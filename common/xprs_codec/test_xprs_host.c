@@ -114,11 +114,37 @@ int main(void)
     char hop1[XPRS_MAX_WIRE + 1], hop2[XPRS_MAX_WIRE + 1], hop3[XPRS_MAX_WIRE + 1];
     int l1 = xprs_append_via(hop0, (int)strlen(hop0), "X32DVA", hop1, sizeof hop1);
     CHECK(l1 > 0, "hop1 append failed");
-    /* A new via: is inserted immediately BEFORE m: (XprsPacket.with_), so the
-     * doc's ladder wires — which write via: before q: — differ in field order
-     * but not in identity, which is the property the ladder loop asserts. */
-    CHECK(strcmp(hop1, "t:message f:X1QZ3N d:X1RD89 ts:2026-08-08_14:26:40 q:ack via:X32DVA m:meet at the bridge at six") == 0,
+    /* via: goes at the very end, after the message and any sig: (section
+     * 4), so the doc's ladder wires differ in field order but not in
+     * identity, which is the property the ladder loop asserts. */
+    CHECK(strcmp(hop1, "t:message f:X1QZ3N d:X1RD89 ts:2026-08-08_14:26:40 q:ack m:meet at the bridge at six via:X32DVA") == 0,
           "hop1 wire: %s", hop1);
+    {
+        /* Section 4: m:, then sig:, then via:, read off the end; the old
+         * order still reads; a message that only mentions them stays whole. */
+        const char *sigv = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567";
+        char nw[XPRS_MAX_WIRE + 1], ow[XPRS_MAX_WIRE + 1], buf[XPRS_MAX_WIRE + 1];
+        snprintf(nw, sizeof nw, "t:message f:X1QZ3N ts:2026-12-08_10:00:00 m:hi there: all sig:%s via:X3AAAA,X3BBBB", sigv);
+        snprintf(ow, sizeof ow, "t:message f:X1QZ3N ts:2026-12-08_10:00:00 sig:%s via:X3AAAA,X3BBBB m:hi there: all", sigv);
+        xprs_t pn, po;
+        CHECK(xprs_parse(nw, (int)strlen(nw), &pn) && xprs_parse(ow, (int)strlen(ow), &po), "both orders parse");
+        char m1[64], s1[80], v1[64];
+        xprs_get_str(&pn, "m", m1, sizeof m1); xprs_get_str(&pn, "sig", s1, sizeof s1); xprs_get_str(&pn, "via", v1, sizeof v1);
+        CHECK(strcmp(m1, "hi there: all") == 0 && strcmp(s1, sigv) == 0 && strcmp(v1, "X3AAAA,X3BBBB") == 0,
+              "new order: m='%s' sig='%s' via='%s'", m1, s1, v1);
+        char id1[XPRS_ID_LEN], id2[XPRS_ID_LEN];
+        xprs_id(&pn, id1); xprs_id(&po, id2);
+        CHECK(strcmp(id1, id2) == 0, "both orders: one identifier");
+        CHECK(xprs_encode(&po, buf, sizeof buf) > 0 && strcmp(buf, nw) == 0,
+              "the old order is written in the new: %s", buf);
+        CHECK(xprs_encode(&pn, buf, sizeof buf) > 0 && strcmp(buf, nw) == 0, "the new order round-trips");
+        const char *talk = "t:message f:X1QZ3N m:meet me via: the bridge";
+        xprs_t pt;
+        CHECK(xprs_parse(talk, (int)strlen(talk), &pt), "talk parses");
+        xprs_get_str(&pt, "m", m1, sizeof m1);
+        CHECK(strcmp(m1, "meet me via: the bridge") == 0 && !xprs_get(&pt, "via", NULL),
+              "a mention of via: is message text: '%s'", m1);
+    }
     int l2 = xprs_append_via(hop1, l1, "CT1ABC-9", hop2, sizeof hop2);
     CHECK(l2 > 0, "hop2 append failed");
     int l3 = xprs_append_via(hop2, l2, "X3RLY7", hop3, sizeof hop3);

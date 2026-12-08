@@ -47,10 +47,16 @@ class XprsPacket {
     final out = <MapEntry<String, String>>[];
     var i = 0;
     while (i < wire.length) {
-      // `m:` is the last field and its value runs to the end of the packet,
-      // spaces and colons included (section 4). Nothing after it is a field.
+      // `m:` is the message, spaces and colons included (section 4). It is
+      // followed by nothing but the signature and then `via:`, the one
+      // field nobody signs, which every relay appends to: `... m:<text>
+      // sig:<sig> via:<calls>`. Those two are read off the end; the rest is
+      // the message. A packet from before this order (`sig:` and `via:`
+      // ahead of `m:`) reads as it always did.
       if (wire.startsWith('m:', i)) {
-        out.add(MapEntry('m', wire.substring(i + 2)));
+        final (text, tail) = _trailer(wire.substring(i + 2));
+        out.add(MapEntry('m', text));
+        out.addAll(tail);
         break;
       }
 
@@ -70,6 +76,32 @@ class XprsPacket {
     return XprsPacket(out);
   }
 
+  /// The fields that follow `m:` (section 4): `sig:` then `via:`, read from
+  /// the end of [rest], each only in its own shape (no space; `via:` a
+  /// comma list of callsigns), so a message that merely mentions them is
+  /// left whole. (message, trailing fields in wire order)
+  static (String, List<MapEntry<String, String>>) _trailer(String rest) {
+    var text = rest;
+    MapEntry<String, String>? via, sig;
+    final v = _viaTail.firstMatch(text);
+    if (v != null) {
+      via = MapEntry('via', v.group(1)!);
+      text = text.substring(0, v.start);
+    }
+    final g = _sigTail.firstMatch(text);
+    if (g != null) {
+      sig = MapEntry('sig', g.group(1)!);
+      text = text.substring(0, g.start);
+    }
+    return (text, [?sig, ?via]);
+  }
+
+  static final RegExp _viaTail = RegExp(r' via:([A-Za-z0-9/-]+(?:,[A-Za-z0-9/-]+)*)$');
+  static final RegExp _sigTail = RegExp(r' sig:(\S{40,})$');
+
+  /// Fields that come after `m:`, in this order (section 4).
+  static const List<String> trailing = ['sig', 'via'];
+
   /// The value of [key], or null. The first wins where a key repeats.
   String? operator [](String key) {
     for (final f in fields) {
@@ -83,9 +115,32 @@ class XprsPacket {
   /// The packet type, always the first field (design rule 2).
   String get type => fields.first.value;
 
-  /// Rebuild the wire text. Round-trips: `parse(x).encode() == x` for any
-  /// packet this parser accepted without skipping a field.
-  String encode() => fields.map((f) => '${f.key}:${f.value}').join(' ');
+  /// Rebuild the wire text, in the order section 4 sets: every field but
+  /// `m:`, `sig:` and `via:` as it stands, then the message, then the
+  /// signature, then `via:` (the only part a relay may change, at the very
+  /// end). Round-trips `parse(x).encode() == x` for any packet in that
+  /// order that this parser accepted without skipping a field; a packet in
+  /// the old order (`sig:`/`via:` ahead of `m:`) comes out in the new one,
+  /// with the same identifier and the same signature, which cover neither.
+  String encode() {
+    final head = <String>[];
+    final tail = <String>[];
+    String? m;
+    for (final f in fields) {
+      if (f.key == 'm') {
+        m ??= 'm:${f.value}';
+      } else if (trailing.contains(f.key)) {
+        tail.add('${f.key}:${f.value}');
+      } else {
+        head.add('${f.key}:${f.value}');
+      }
+    }
+    // sig: before via:, whatever order they were added in.
+    tail.sort((a, b) => trailing
+        .indexOf(a.substring(0, a.indexOf(':')))
+        .compareTo(trailing.indexOf(b.substring(0, b.indexOf(':')))));
+    return [...head, ?m, ...tail].join(' ');
+  }
 
   /// This packet with [keys] removed, order otherwise untouched.
   ///
@@ -95,12 +150,9 @@ class XprsPacket {
       XprsPacket(fields.where((f) => !keys.contains(f.key)).toList());
 
   /// This packet with [key] set to [value], replacing the first occurrence or
-  /// appending before `m:` when the key is new.
-  ///
-  /// Appending *before* `m:` matters: `m:` must stay last or everything after
-  /// it is read as part of the message. Five packets in the specification
-  /// itself once had `sig:` after `m:`, which silently folded the signature
-  /// into the message text.
+  /// adding it when the key is new. Where it lands on the wire is
+  /// [encode]'s business: `sig:` and `via:` after the message, every other
+  /// field before it.
   XprsPacket with_(String key, String value) {
     final out = <MapEntry<String, String>>[];
     var replaced = false;
