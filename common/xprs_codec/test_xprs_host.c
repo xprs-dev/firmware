@@ -135,8 +135,20 @@ int main(void)
         char id1[XPRS_ID_LEN], id2[XPRS_ID_LEN];
         xprs_id(&pn, id1); xprs_id(&po, id2);
         CHECK(strcmp(id1, id2) == 0, "both orders: one identifier");
-        CHECK(xprs_encode(&po, buf, sizeof buf) > 0 && strcmp(buf, nw) == 0,
-              "the old order is written in the new: %s", buf);
+        CHECK(po.old_order && !pn.old_order, "the old order is told apart");
+        CHECK(xprs_encode(&po, buf, sizeof buf) > 0 && strcmp(buf, ow) == 0,
+              "the old order is written back as it came, for stable readers: %s", buf);
+        {
+            /* Relayed again: via: where a stable relay puts it, before m:. */
+            char sw[XPRS_MAX_WIRE + 1];
+            snprintf(sw, sizeof sw, "t:message f:X1QZ3N ts:2026-12-08_10:00:00 sig:%s m:hi there: all", sigv);
+            int rl = xprs_append_via(sw, (int)strlen(sw), "X3CCCC", buf, sizeof buf);
+            char want[XPRS_MAX_WIRE + 1];
+            snprintf(want, sizeof want, "t:message f:X1QZ3N ts:2026-12-08_10:00:00 sig:%s via:X3CCCC m:hi there: all", sigv);
+            CHECK(rl > 0 && strcmp(buf, want) == 0, "a stable packet relayed: %s", buf);
+            char id3[XPRS_ID_LEN];
+            CHECK(xprs_id_of(buf, rl, id3) && strcmp(id3, id1) == 0, "relayed, same id");
+        }
         CHECK(xprs_encode(&pn, buf, sizeof buf) > 0 && strcmp(buf, nw) == 0, "the new order round-trips");
         const char *talk = "t:message f:X1QZ3N m:meet me via: the bridge";
         xprs_t pt;

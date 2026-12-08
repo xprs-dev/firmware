@@ -57,6 +57,11 @@ typedef struct {
 typedef struct {
     xprs_field_t f[XPRS_MAX_FIELDS];
     int          n;
+    /* Read in the order the stable releases up to 1.16 write (sig:/via:
+     * ahead of m:, m: last), and written back in it: their parser reads m:
+     * to the end, so a relayed copy in the new order would show them the
+     * signature as words. Signed text and id are the same either way. */
+    bool         old_order;
 } xprs_t;
 
 /* Provided by xprs_sha256_idf.c on the target (mbedtls); the host test

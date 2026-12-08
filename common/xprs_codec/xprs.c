@@ -70,9 +70,12 @@ static int trailer_at(const char *w, int from, int end, const char *key,
     return -1;
 }
 
+static int rank_of(const char *k, int kl);
+
 bool xprs_parse(const char *wire, int len, xprs_t *out)
 {
     out->n = 0;
+    out->old_order = false;
     if (len < 2 || len > XPRS_MAX_WIRE) return false;
     if (wire[0] != 't' || wire[1] != ':') return false;
 
@@ -83,6 +86,8 @@ bool xprs_parse(const char *wire, int len, xprs_t *out)
          * of the earlier order (sig:/via: ahead of m:) has neither there,
          * and its message runs to the end as before. */
         if (i + 2 <= len && wire[i] == 'm' && wire[i + 1] == ':') {
+            for (int k = 0; k < out->n; k++)
+                if (rank_of(out->f[k].key, out->f[k].klen) >= 2) out->old_order = true;
             int mend = len;
             const char *via = NULL, *sig = NULL;
             int via_len = 0, sig_len = 0;
@@ -268,6 +273,31 @@ static int encode_ex(const xprs_t *p, bool skip_sig_via,
     int rep_vlen = rep_val ? (int)strlen(rep_val) : 0;
     int rep_rank = rep_key ? rank_of(rep_key, rep_klen) : -1;
 
+    if (p->old_order && !skip_sig_via) {
+        /* As it came (see xprs_t): every field in order, a new one after
+         * them, m: last. */
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < p->n; i++) {
+                const xprs_field_t *f = &p->f[i];
+                if ((rank_of(f->key, f->klen) == 1) != (pass == 1)) continue;
+                const char *v = f->val;
+                int vl = f->vlen;
+                if (rep_key && !replaced && f->klen == (uint16_t)rep_klen &&
+                    memcmp(f->key, rep_key, rep_klen) == 0) {
+                    v = rep_val; vl = rep_vlen;
+                    replaced = true;
+                }
+                if (!put_field(out, cap, &n, f->key, f->klen, v, vl)) return -1;
+            }
+            if (pass == 0 && rep_key && !replaced && rep_rank != 1) {
+                if (!put_field(out, cap, &n, rep_key, rep_klen, rep_val, rep_vlen)) return -1;
+                replaced = true;
+            }
+        }
+        out[n] = 0;
+        return n;
+    }
+
     for (int rank = 0; rank <= 3; rank++) {
         if (skip_sig_via && rank >= 2) break;
         for (int i = 0; i < p->n; i++) {
@@ -295,6 +325,7 @@ static int encode_ex(const xprs_t *p, bool skip_sig_via,
 void xprs_init(xprs_t *p)
 {
     p->n = 0;
+    p->old_order = false;
 }
 
 /* A refused put leaves a field with no key, which encode_ex refuses. */
