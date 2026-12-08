@@ -37,6 +37,7 @@
 #include "rns_msgpack.h"
 #include "xprsrns.h"
 #include "xwc.h"
+#include "xprs.h"
 
 static const char *TAG = "xapi_rns";
 
@@ -631,7 +632,8 @@ bool xapi_rns_prove(const uint8_t *data, size_t len, const uint8_t link_id[16], 
     uint8_t *b = (uint8_t *)s_w->query;
     int sn = xwc_station_session(m, session, 400);
     int in = xprsrns_hello(identity, 300);
-    bool has_id = in > 0 && strstr(identity, " k:") && strstr(identity, " sig:");
+    bool has_id = in > 0 && xprs_peek_str(identity, in, "k", NULL, 0) &&
+                  xprs_peek_str(identity, in, "sig", NULL, 0);
     mp_wr_t w;
     mp_wr_init(&w, b, 760);
     mp_map(&w, 2);

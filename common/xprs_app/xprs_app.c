@@ -2696,25 +2696,17 @@ static bool pol_may_use(const char *call)
 /*
  * The bearer's extra priority test (25.9 `first:`).
  *
- * A token walk rather than xprs_parse, for the reason xb_is_priority itself
+ * A peek rather than xprs_parse, for the reason xb_is_priority itself
  * gives: an xprs_t is 512 bytes and this runs under the queue's stack.
  */
 static bool pol_priority_hook(const char *wire, int len)
 {
     if (!xcfg_get("first", "")[0]) return false;
-    for (int i = 0; i + 3 <= len; i++) {
-        if (wire[i] != ' ' || wire[i + 1] != 'f' || wire[i + 2] != ':') continue;
-        int j = i + 3;
-        char call[16] = "";
-        int n = 0;
-        while (j < len && wire[j] != ' ' && n < (int)sizeof call - 1)
-            call[n++] = wire[j++];
-        call[n] = 0;
-        char *dash = strchr(call, '-');       /* a device suffix is the same holder */
-        if (dash) *dash = 0;
-        return pol_is_first(call);
-    }
-    return false;
+    char call[16];
+    if (!xprs_peek_str(wire, len, "f", call, sizeof call)) return false;
+    char *dash = strchr(call, '-');           /* a device suffix is the same holder */
+    if (dash) *dash = 0;
+    return pol_is_first(call);
 }
 
 /* Defined below, with the rest of the answering machinery. */
@@ -2852,9 +2844,18 @@ static bool has_any(const xprs_t *p, const char *const *keys, int n)
     return false;
 }
 
+/* A setting as a field value: "" when it holds a space, which no value
+ * but m:'s may (a name typed in the ini file), so the field is left out
+ * rather than the packet. */
+static const char *cfg_word(const char *key)
+{
+    const char *v = xcfg_get(key, "");
+    return strchr(v, ' ') ? "" : v;
+}
+
 /* 11.10: what a station being set up IS, in the order a result carries
  * it. Never the network name or the password. */
-static int setup_state(char *out, int cap)
+static int wifi_state(char *out, int cap)
 {
     const char *w;
     if (!xcfg_get_bool("wifi_on", true) || !s_ssid[0]) w = "off";
@@ -2865,6 +2866,12 @@ static int setup_state(char *out, int cap)
     int n = snprintf(out, cap, "wifi:%s", w);
     if (s_ip_str[0] && n < cap)
         n += snprintf(out + n, cap - n, " ip:%s", s_ip_str);
+    return n;
+}
+
+static int setup_state(char *out, int cap)
+{
+    int n = wifi_state(out, cap);
     wifi_mode_t mode = WIFI_MODE_NULL;
     bool ap = esp_wifi_get_mode(&mode) == ESP_OK &&
               (mode == WIFI_MODE_APSTA || mode == WIFI_MODE_AP);
@@ -2890,9 +2897,9 @@ static int setup_state(char *out, int cap)
             n += snprintf(out + n, cap - n, " region:%s",
                           xprslora_region()->name);
     }
-    const char *nick = xcfg_get("name", "");
+    const char *nick = cfg_word("name");
     if (nick[0] && n < cap) n += snprintf(out + n, cap - n, " nick:%s", nick);
-    const char *tz = xcfg_get("tz", "");
+    const char *tz = cfg_word("tz");
     if (n < cap) n += snprintf(out + n, cap - n, " zone:%s", tz[0] ? tz : "auto");
     return n;
 }
@@ -2904,35 +2911,46 @@ static void cmdset_result(const char *to, const char *bearer, const char *id,
                           const char *ts, int code, const char *fields,
                           const char *msg)
 {
-    char w[XPRS_MAX_WIRE + 1], tsf[32];
-    if (xst_epoch_now()) time_field(tsf, sizeof tsf);
-    else snprintf(tsf, sizeof tsf, "ts:%s", ts);
-    int head = snprintf(w, sizeof w, "t:result f:%s d:%s %s r:%s code:%d%s",
-                        s_call, to, tsf, id, code, xauth_back(id));
-    if (head <= 0 || head >= (int)sizeof w) return;
+    char w[XPRS_MAX_WIRE + 1], tsf[32], cs[12];
+    snprintf(cs, sizeof cs, "%d", code);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "result");
+    xprs_put(&p, "f", s_call);
+    xprs_put(&p, "d", to);
+    if (xst_epoch_now()) {
+        time_field(tsf, sizeof tsf);
+        xprs_put_fields(&p, tsf);
+    } else {
+        xprs_put(&p, "ts", ts);
+    }
+    xprs_put(&p, "r", id);
+    xprs_put(&p, "code", cs);
+    xprs_put(&p, "relay", xauth_back(id));
     /* What IS, as much of it as fits beside the signature: a 200 that names
      * a new key and an address is close to the limit, and the last two
      * fields are the ones a person least needs right now. */
-    char f[160] = "";
-    if (fields) snprintf(f, sizeof f, "%s", fields);
+    int head = p.n;
+    xprs_put_fields(&p, fields);
+    int end = p.n;
     int n;
     for (;;) {
-        n = head;
-        if (f[0]) n += snprintf(w + n, sizeof w - (size_t)n, " %s", f);
-        if (msg && msg[0] && n < (int)sizeof w)
-            n += snprintf(w + n, sizeof w - (size_t)n, " m:%s", msg);
-        if (n < (int)sizeof w - SIG_ROOM) break;
+        p.n = end;
+        xprs_put(&p, "m", msg);
+        n = xprs_encode(&p, w, sizeof w);
+        if (n > 0 && n < (int)sizeof w - SIG_ROOM) break;
         /* The place first (its owner reads it again in s:policy), then
-         * what a person least needs right now. */
-        char *cut = strstr(f, " pos:");
-        if (!cut) cut = strstr(f, " zone:");
-        if (!cut) cut = strstr(f, " nick:");
-        if (!cut) {
+         * what a person least needs right now: everything from there on
+         * goes. */
+        int cut = xprs_index_of(&p, "pos", head);
+        if (cut < 0 || cut >= end) cut = xprs_index_of(&p, "zone", head);
+        if (cut < 0 || cut >= end) cut = xprs_index_of(&p, "nick", head);
+        if (cut < 0 || cut >= end) {
             ESP_LOGW(TAG, "result %d to %s does not fit (%d bytes): not aired",
                      code, to, n);
             return;
         }
-        *cut = 0;
+        end = cut;
     }
     n = sign_wire(w, n, sizeof w);
     idx_air(bearer, w, n);
@@ -3579,13 +3597,20 @@ static void ota_answer(const char *to, const char *bearer, const char *id,
         gmtime_r(&t, &tmv);
         strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tmv);
     }
-    char w[XPRSIDX_WIRE_MAX + 1];
-    int n = snprintf(w, sizeof w, "t:result f:%s d:%s%s%s r:%s code:%d%s",
-                     s_call, to, ts[0] ? " ts:" : "", ts[0] ? ts : "",
-                     id, code, xauth_back(id));
-    if (msg && msg[0] && n > 0 && n < (int)sizeof w)
-        n += snprintf(w + n, sizeof w - n, " m:%s", msg);
-    if (n <= 0 || n >= (int)sizeof w) return;
+    char w[XPRSIDX_WIRE_MAX + 1], cs[12];
+    snprintf(cs, sizeof cs, "%d", code);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "result");
+    xprs_put(&p, "f", s_call);
+    xprs_put(&p, "d", to);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, "r", id);
+    xprs_put(&p, "code", cs);
+    xprs_put(&p, "relay", xauth_back(id));
+    xprs_put(&p, "m", msg);
+    int n = xprs_encode(&p, w, sizeof w);
+    if (n <= 0) return;
     n = sign_wire(w, n, sizeof w);
     /* Every bearer idx_air knows, Bluetooth included: a phone setting a
      * station up over Bluetooth is listening there and nowhere else, and a
@@ -3621,7 +3646,7 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
      * are its problem to refuse, not ours to guess. */
     idx_enqueue(wire, len, rssi, bearer_code(bearer));
     /* And to the firmware fetch, which cares about two shapes only. */
-    xfw_on_wire(wire, len);
+    xfw_on_wire(&sp, wire, len);
 
     /* A history ask addressed to us (or to the whole channel) is copied for
      * idx_task; everything with a cost happens there. */
@@ -4492,19 +4517,8 @@ static void lan_peer_note(const char *wire, int len, uint32_t ip)
 {
     if (!ip) return;
     char f[12] = "";
-    bool via = false;
-    for (int i = 0; i + 3 < len; i++) {
-        if (wire[i] != ' ') continue;
-        if (!f[0] && wire[i + 1] == 'f' && wire[i + 2] == ':') {
-            int n = 0;
-            for (int j = i + 3; j < len && wire[j] != ' ' && n < (int)sizeof f - 1; j++)
-                f[n++] = wire[j];
-            f[n] = 0;
-        }
-        if (wire[i + 1] == 'v' && i + 4 < len && wire[i + 2] == 'i' &&
-            wire[i + 3] == 'a' && wire[i + 4] == ':') via = true;
-    }
-    if (!f[0] || via) return;
+    if (!xprs_peek_str(wire, len, "f", f, sizeof f) || !f[0] ||
+        xprs_peek(wire, len, "via", NULL)) return;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     int slot = 0;
     for (int i = 0; i < LANPEER_MAX; i++) {
@@ -4521,15 +4535,7 @@ static void lan_peer_note(const char *wire, int len, uint32_t ip)
 static uint32_t lan_peer_of(const char *wire, int len)
 {
     char d[12] = "";
-    for (int i = 0; i + 3 < len; i++) {
-        if (wire[i] != ' ' || wire[i + 1] != 'd' || wire[i + 2] != ':') continue;
-        int n = 0;
-        for (int j = i + 3; j < len && wire[j] != ' ' && n < (int)sizeof d - 1; j++)
-            d[n++] = wire[j];
-        d[n] = 0;
-        break;
-    }
-    if (!d[0]) return 0;
+    if (!xprs_peek_str(wire, len, "d", d, sizeof d) || !d[0]) return 0;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     for (int i = 0; i < LANPEER_MAX; i++)
         if (s_lanpeer[i].ip && strcmp(s_lanpeer[i].call, d) == 0 &&
@@ -4541,22 +4547,14 @@ static uint32_t lan_peer_of(const char *wire, int len)
 /* A t:command addressed to this station: ours to act on or refuse, and
  * nobody else's to hear. Bridged, a sealed setup command went out onto the
  * LAN and the internet it was sent past (XPRS.md 11.4: commands are never
- * carried). A token walk, not a parse: this runs for every packet heard. */
+ * carried). A peek, not a parse: this runs for every packet heard. */
 static bool command_to_us(const char *wire, int len)
 {
-    if (len < 12 || strncmp(wire, "t:command ", 10) != 0) return false;
-    for (int i = 9; i + 3 < len; i++) {
-        if (wire[i] != ' ' || wire[i + 1] != 'd' || wire[i + 2] != ':') continue;
-        /* Under either name: a command to the derived callsign of a station
-         * that transmits under an issued one is still a command to it. */
-        char d[XPRS_CALL_LEN + 4];
-        int k = 0;
-        for (int j = i + 3; j < len && wire[j] != ' ' && k < (int)sizeof d - 1; j++)
-            d[k++] = wire[j];
-        d[k] = 0;
-        return is_self(d);
-    }
-    return false;
+    /* Under either name: a command to the derived callsign of a station
+     * that transmits under an issued one is still a command to it. */
+    char d[XPRS_CALL_LEN + 4];
+    return xprs_is_type(wire, len, "command") &&
+           xprs_peek_str(wire, len, "d", d, sizeof d) && is_self(d);
 }
 
 /* XPRS.md 9.11: the class of each bearer this station has. LoRa is
@@ -4975,8 +4973,9 @@ static uint32_t lifetime_s(void);       /* with the rest of 15.5, below */
 static int      s_mail_held;            /* the last count, for the beacons */
 
 static int observation_beacon(const char *bearer, char *out, int cap,
-                              int sign_room)
+                              int sign_room, bool *heard)
 {
+    if (heard) *heard = false;
     if (!s_call[0]) return 0;
     int room = (cap - 1 < XPRS_MAX_WIRE) ? cap - 1 : XPRS_MAX_WIRE;
 
@@ -4986,62 +4985,65 @@ static int observation_beacon(const char *bearer, char *out, int cap,
     /* 15.5's stability account rides every beacon, so a station screen
      * has it without asking: the spec's own example is
      * `t:observation f:X3RLY7 link:ble peers:4 mail:3 uptime:26h lifetime:38day`. */
-    char up[12], life[12], acct[48];
+    char up[12], life[12], mail[12] = "";
     xdiag_qty_word((uint32_t)(esp_timer_get_time() / 1000000), up, sizeof up);
     xdiag_qty_word(lifetime_s(), life, sizeof life);
-    int an = snprintf(acct, sizeof acct, " uptime:%s lifetime:%s", up, life);
-    if (s_mail_held > 0 && an > 0 && an < (int)sizeof acct)
-        an += snprintf(acct + an, sizeof acct - (size_t)an, " mail:%d", s_mail_held);
+    if (s_mail_held > 0) snprintf(mail, sizeof mail, "%d", s_mail_held);
     /* Where to write to this station over Reticulum (3.1.1: the device's own
      * name on the wire). A public hub passes almost none of a station's
      * announces (xprs_bearer_rns), so a phone learns the destination here,
      * asks the hub for the path, and the path answer carries the key. */
-    char lx[40] = "";
     char lxh[33];
-    if (xprsrns_dest_hex(lxh)) snprintf(lx, sizeof lx, " lx:%s", lxh);
+    if (!xprsrns_dest_hex(lxh)) lxh[0] = 0;
     /* 15.7: a station that has just obtained the time says, once, both
      * forms -- ts: and this boot's epoch: -- so every receiver in range can
      * date what it aired before it had a clock, and what it will air if it
      * loses one. The beacon is the packet every station sends anyway. */
-    char anc[64] = "";
-    int acn = 0;
-    if (s_anchor_due && xst_epoch_now()) {
-        char tsf[40];
+    char tsf[40] = "", ep[24] = "";
+    bool anchor = s_anchor_due && xst_epoch_now();
+    if (anchor) {
         time_field(tsf, sizeof tsf);
-        acn = snprintf(anc, sizeof anc, " %s epoch:%u.%u", tsf,
-                       (unsigned)boot_epoch(),
-                       (unsigned)(esp_timer_get_time() / 1000000ULL));
+        snprintf(ep, sizeof ep, "%u.%u", (unsigned)boot_epoch(),
+                 (unsigned)(esp_timer_get_time() / 1000000ULL));
     }
     /* Where the station says it is, when its administrator set it from the
      * page (XPRS.md 15.1: pos: as given, acc: in metres). */
-    char posf[48] = "";
+    char pv[24] = "", accs[12] = "";
     {
-        char pv[24];
         uint32_t acc = 0;
-        if (xwc_station_pos(pv, sizeof pv, &acc)) {
-            if (acc) snprintf(posf, sizeof posf, " pos:%s acc:%lu", pv, (unsigned long)acc);
-            else snprintf(posf, sizeof posf, " pos:%s", pv);
-        }
+        if (!xwc_station_pos(pv, sizeof pv, &acc)) pv[0] = 0;
+        else if (acc) snprintf(accs, sizeof accs, "%lu", (unsigned long)acc);
     }
     /* What keeps it going (13.0.4), as its owner stated it: on the
      * station's own observation, never on t:service (it would push an
      * archiver's announcement past 250 bytes). */
-    char hwf[72] = "";
-    {
-        static const char *const k[4] = { "hw_source", "hw_backup", "hw_uplink", "hw_plan" };
-        static const char *const w[4] = { "source", "backup", "uplink", "plan" };
-        int o = 0;
-        const char *up = xcfg_get("hw_uplink", "");
-        for (int i = 0; i < 4 && o < (int)sizeof hwf - 1; i++) {
-            const char *v = xcfg_get(k[i], "");
-            if (!v[0] || (i == 3 && !strcmp(up, "none"))) continue;
-            o += snprintf(hwf + o, sizeof hwf - (size_t)o, " %s:%s", w[i], v);
-        }
-    }
-    int fixed = (int)(sizeof "t:observation f:" - 1) + (int)strlen(s_call)
-              + (int)(sizeof " link:" - 1) + (int)strlen(bearer)
-              + (int)(sizeof " peers:" - 1) + 3 + an + (int)strlen(lx) + acn
-              + (int)strlen(posf) + (int)strlen(hwf);
+    static const char *const hwk[4] = { "hw_source", "hw_backup", "hw_uplink", "hw_plan" };
+    static const char *const hww[4] = { "source", "backup", "uplink", "plan" };
+    const char *hwv[4];
+    for (int i = 0; i < 4; i++) hwv[i] = cfg_word(hwk[i]);
+    if (!strcmp(hwv[2], "none")) hwv[3] = "";
+    /* peers: is charged three digits while the budget is worked out,
+     * because the count is not known until the list has been built. */
+    char peers[12] = "999";
+    xprs_t p;
+#define OBS_HEAD() do { \
+        xprs_init(&p); \
+        xprs_put(&p, "t", "observation"); \
+        xprs_put(&p, "f", s_call); \
+        xprs_put(&p, "link", bearer); \
+        xprs_put(&p, "peers", peers); \
+        xprs_put(&p, "uptime", up); \
+        xprs_put(&p, "lifetime", life); \
+        xprs_put(&p, "mail", mail); \
+        xprs_put(&p, "pos", pv); \
+        if (pv[0]) xprs_put(&p, "acc", accs); \
+        for (int i = 0; i < 4; i++) xprs_put(&p, hww[i], hwv[i]); \
+        xprs_put(&p, "lx", lxh); \
+        if (anchor) { xprs_put_fields(&p, tsf); xprs_put(&p, "epoch", ep); } \
+    } while (0)
+    OBS_HEAD();
+    int fixed = xprs_encode(&p, out, cap);
+    if (fixed <= 0) return 0;
     int budget = room - fixed - sign_room;
 
     char hears[208];
@@ -5050,17 +5052,21 @@ static int observation_beacon(const char *bearer, char *out, int cap,
     int hn = xst_hears_render(bearer, 600, budget, hears, sizeof hears,
                               &total, q, sizeof q);
 
-    int n = snprintf(out, (size_t)cap, "t:observation f:%s link:%s peers:%d%s%s%s%s%s",
-                     s_call, bearer, total, acct, posf, hwf, lx, anc);
-    if (acn > 0 && n > 0 && n < cap) {
+    snprintf(peers, sizeof peers, "%d", total);
+    OBS_HEAD();
+#undef OBS_HEAD
+    if (hn > 0) {
+        xprs_put(&p, "hears", hears);
+        xprs_put(&p, "zhq", q);
+    }
+    int n = xprs_encode(&p, out, cap);
+    if (n <= 0) return 0;
+    if (heard) *heard = hn > 0;
+    if (anchor) {
         s_anchor_due = false;
         ESP_LOGI(TAG, "clock: epoch %u anchored on %s (%s)", (unsigned)boot_epoch(),
                  bearer, xst_clock_src_name());
     }
-    if (hn > 0 && n > 0 && n < cap)
-        n += snprintf(out + n, (size_t)(cap - n), " hears:%s", hears);
-    if (hn > 0 && q[0] && n > 0 && n < cap)
-        n += snprintf(out + n, (size_t)(cap - n), " zhq:%s", q);
     ESP_LOGI(TAG, "obs %s: peers=%d hn=%d zhq=%s bytes=%d budget=%d", bearer,
              total, hn, q[0] ? q : "-", n, budget);
     return n;
@@ -5070,12 +5076,12 @@ static int observation_beacon(const char *bearer, char *out, int cap,
  * handed), so all of the packet is theirs to fill. */
 static int espnow_beacon(char *out, int cap)
 {
-    return observation_beacon("espnow", out, cap, 0);
+    return observation_beacon("espnow", out, cap, 0, NULL);
 }
 
 static int lan_beacon(char *out, int cap)
 {
-    return observation_beacon("lan", out, cap, 0);
+    return observation_beacon("lan", out, cap, 0, NULL);
 }
 
 
@@ -5096,7 +5102,7 @@ static void air_ble_beacon(void)
     char wire[XPRS_MAX_WIRE + 1];
     /* An advert holds less than a packet does, so the beacon is composed to
      * the radio's limit rather than the format's. */
-    int n = observation_beacon("ble", wire, XPRSBLE_WIRE_MAX + 1, SIG_ROOM);
+    int n = observation_beacon("ble", wire, XPRSBLE_WIRE_MAX + 1, SIG_ROOM, NULL);
     if (n <= 0 || n > XPRS_MAX_WIRE) return;
     n = sign_wire(wire, n, (int)sizeof wire);
     if (!xprsble_send(wire, n))
@@ -5145,10 +5151,10 @@ static void air_signed_observations(void)
     bool deposited = false;
     for (int i = 0; i < 4; i++) {
         char wire[XPRS_MAX_WIRE + 1];
+        bool heard = false;
         int n = observation_beacon(k_bearers[i], wire, (int)sizeof wire,
-                                   SIG_ROOM);
+                                   SIG_ROOM, &heard);
         if (n <= 0 || n > XPRS_MAX_WIRE) continue;
-        bool heard = strstr(wire, " hears:") != NULL;
         /* One signed observation a turn goes to this station's archivers
          * even with nobody heard (12.12.2: what it publishes is pushed, an
          * addressed copy each). It carries lx:, so it is how a station on
@@ -5377,31 +5383,37 @@ static void air_decoration(void)
     static char s_last[64];
     static int64_t s_at;
     static bool s_had;
-    char pv[24], body[64] = "";
+    char pv[24], accs[12] = "", body[40];
     uint32_t acc = 0;
     if (xwc_station_pos(pv, sizeof pv, &acc)) {
-        if (acc) snprintf(body, sizeof body, "pos:%s acc:%lu", pv, (unsigned long)acc);
-        else snprintf(body, sizeof body, "pos:%s", pv);
+        if (acc) snprintf(accs, sizeof accs, "%lu", (unsigned long)acc);
     } else if (s_had) {
-        snprintf(body, sizeof body, "pos:-");
+        snprintf(pv, sizeof pv, "-");
     } else {
         return;
     }
+    snprintf(body, sizeof body, "%s %s", pv, accs);   /* what changed, if anything */
     int64_t now = esp_timer_get_time();
     if (!strcmp(body, s_last) && s_at && now - s_at < 24LL * 3600 * 1000000) return;
     char wire[XPRS_MAX_WIRE + 1], ts[24];
     time_field(ts, sizeof ts);
-    const char *nick = xcfg_get("name", "");
-    int n = snprintf(wire, sizeof wire, "t:identity f:%s %s%s%s %s", s_call, ts,
-                     nick[0] ? " nick:" : "", nick, body);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "identity");
+    xprs_put(&p, "f", s_call);
+    xprs_put_fields(&p, ts);
+    xprs_put(&p, "nick", cfg_word("name"));
+    xprs_put(&p, "pos", pv);
+    xprs_put(&p, "acc", accs);
+    int n = xprs_encode(&p, wire, sizeof wire);
     if (n <= 0 || n > XPRS_MAX_WIRE - 70) return;      /* room for sig: */
     n = sign_wire(wire, n, (int)sizeof wire);
     if (n <= 0) return;
     air_identity_wire(wire, n);
     snprintf(s_last, sizeof s_last, "%s", body);
     s_at = now;
-    s_had = strcmp(body, "pos:-") != 0;
-    ESP_LOGI(TAG, "decoration: %s", body);
+    s_had = strcmp(pv, "-") != 0;
+    ESP_LOGI(TAG, "decoration: pos:%s acc:%s", pv, accs[0] ? accs : "-");
 }
 
 /* §9.3: publish the key, or nobody can check a thing we say — including the
@@ -5412,9 +5424,14 @@ static void air_identity(void)
     if (!npub || !npub[0]) return;
     char wire[XPRS_MAX_WIRE + 1], ts[24];
     time_field(ts, sizeof ts);
-    int n = snprintf(wire, sizeof wire, "t:identity f:%s %s k:%s",
-                     s_call, ts, npub);
-    if (n <= 0 || n > XPRS_MAX_WIRE) return;
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "identity");
+    xprs_put(&p, "f", s_call);
+    xprs_put_fields(&p, ts);
+    xprs_put(&p, "k", npub);
+    int n = xprs_encode(&p, wire, sizeof wire);
+    if (n <= 0) return;
     n = sign_wire(wire, n, (int)sizeof wire);
     xprsnow_send(wire, n);
     /* And on BLE, or a phone can never check a signature of ours and meters us
@@ -8281,11 +8298,17 @@ static void miss_pump(void)
     gmtime_r(&t, &tmv);
     strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tmv);
     char ask[XPRSIDX_WIRE_MAX + 1];
-    int an = snprintf(ask, sizeof ask,
-                      "t:command f:%s d:%s ts:%s cmd:history "
-                      "kind:identity,observation only:%s",
-                      s_call, arch, ts, s_miss.call);
-    if (an <= 0 || an >= (int)sizeof ask) return;
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "command");
+    xprs_put(&p, "f", s_call);
+    xprs_put(&p, "d", arch);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, "cmd", "history");
+    xprs_put(&p, "kind", "identity,observation");
+    xprs_put(&p, "only", s_miss.call);
+    int an = xprs_encode(&p, ask, sizeof ask);
+    if (an <= 0) return;
     an = sign_wire(ask, an, sizeof ask);
     if (xprsrns_send_to(arch, ask, an)) s_miss.asked++;
     ESP_LOGI(TAG, "miss: asked %s where %s can be written to", arch,
@@ -8352,23 +8375,32 @@ static void idx_result(const char *bearer, const char *to, const char *cmdid,
 static void idx_result_m(const char *bearer, const char *to,
                          const char *cmdid, int code, const char *m)
 {
-    char w[XPRSIDX_WIRE_MAX + 1];
+    char w[XPRSIDX_WIRE_MAX + 1], ts[24] = "", cs[12];
     time_t t = time(NULL);
-    int n;
     if (t > 1700000000) {              /* clock synced: say when */
         struct tm tm;
         gmtime_r(&t, &tm);
-        n = snprintf(w, sizeof w,
-                     "t:result f:%s d:%s ts:%04d-%02d-%02d_%02d:%02d:%02d "
-                     "r:%s code:%d%s",
-                     s_call, to, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-                     tm.tm_hour, tm.tm_min, tm.tm_sec, cmdid, code, xauth_back(cmdid));
-    } else {
-        n = snprintf(w, sizeof w, "t:result f:%s d:%s r:%s code:%d%s",
-                     s_call, to, cmdid, code, xauth_back(cmdid));
+        strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tm);
     }
-    if (m && m[0] && n > 0 && n < (int)sizeof w - 4)
-        n += snprintf(w + n, sizeof w - (size_t)n, " m:%s", m);
+    snprintf(cs, sizeof cs, "%d", code);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "result");
+    xprs_put(&p, "f", s_call);
+    xprs_put(&p, "d", to);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, "r", cmdid);
+    xprs_put(&p, "code", cs);
+    xprs_put(&p, "relay", xauth_back(cmdid));
+    int n = xprs_encode(&p, w, sizeof w);
+    if (n <= 0) return;
+    if (m && m[0]) {
+        /* The tail when it fits; the code alone when it does not. */
+        xprs_put(&p, "m", m);
+        int nm = xprs_encode(&p, w, sizeof w);
+        if (nm > 0) n = nm;
+        else { p.n--; n = xprs_encode(&p, w, sizeof w); }
+    }
     n = sign_wire(w, n, sizeof w);
     reply_air(bearer, to, w, n);
 }
@@ -9195,7 +9227,8 @@ static bool alrt_collect(const xprsidx_rec_t *rec, void *ctx)
      * which carries our callsign and would be refused as a loop. Measured:
      * that copy was the newest row, stood in for the original, and nobody
      * was given anything. */
-    if (memmem(rec->wire, rec->len, " via:", 5)) return true;
+    xprs_t p;
+    if (!xprs_parse(rec->wire, rec->len, &p) || xprs_via_count(&p) > 0) return true;
     if (s_page->n >= HIST_PAGE) { s_page->more = true; return false; }
     memcpy(s_page->wire[s_page->n], rec->wire, rec->len);
     s_page->wire[s_page->n][rec->len] = 0;
@@ -9550,7 +9583,13 @@ static void air_report(void)
     char tf[40];
     time_field(tf, sizeof tf);
     char w[XPRS_MAX_WIRE + 1];
-    int n = snprintf(w, sizeof w, "t:observation f:%s %s %s", s_call, fields, tf);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "observation");
+    xprs_put(&p, "f", s_call);
+    xprs_put_fields(&p, fields);      /* the board's readings, "k:v k:v" */
+    xprs_put_fields(&p, tf);
+    int n = xprs_encode(&p, w, sizeof w);
     if (n <= 0 || n + SIG_ROOM >= (int)sizeof w) {
         ESP_LOGW(TAG, "report: %d bytes leaves no room to sign, not aired", n);
         return;
@@ -9692,11 +9731,8 @@ static void keyres_answer(const char *to, const char *bearer, const char *id)
     char f[240];
     const char *npub = nostr_keys_get_npub();
     int n = snprintf(f, sizeof f, "k:%s", npub ? npub : "");
-    char st[160];
-    setup_state(st, sizeof st);
-    /* setup_state starts "wifi:<word>[ ip:<a.b.c.d>]": keep just that. */
-    char *ap = strstr(st, " ap:");
-    if (ap) *ap = 0;
+    char st[48];
+    wifi_state(st, sizeof st);          /* "wifi:<word>[ ip:<a.b.c.d>]" */
     if (n > 0 && n < (int)sizeof f) snprintf(f + n, sizeof f - (size_t)n, " %s", st);
     cmdset_result(to, bearer, id, "", 200, f, NULL);
 }
@@ -10141,9 +10177,16 @@ static void idx_task(void *arg)
                                                    lfrom, sizeof lfrom, &lb)) {
                     char w[XPRSIDX_WIRE_MAX + 1], ts[32];
                     time_field(ts, sizeof ts);
-                    int n = snprintf(w, sizeof w, "t:observation f:%s d:%s %s s:held r:%s",
-                                     s_call, lfrom, ts, lid);
-                    if (n > 0 && n < (int)sizeof w) {
+                    xprs_t p;
+                    xprs_init(&p);
+                    xprs_put(&p, "t", "observation");
+                    xprs_put(&p, "f", s_call);
+                    xprs_put(&p, "d", lfrom);
+                    xprs_put_fields(&p, ts);
+                    xprs_put(&p, "s", "held");
+                    xprs_put(&p, "r", lid);
+                    int n = xprs_encode(&p, w, sizeof w);
+                    if (n > 0) {
                         n = sign_wire(w, n, sizeof w);
                         const char *bn = lb == XI_B_BLE ? "ble" : lb == XI_B_ESPNOW ? "espnow"
                                        : lb == XI_B_LORA ? "lora" : "lan";
@@ -10155,8 +10198,8 @@ static void idx_task(void *arg)
             /* A warning or notice may be a standing alert or the withdrawal
              * of one (25.3): what stands is re-read once it is on the
              * volume, which the index's writer does a few seconds later. */
-            if ((s_idxq[r].len > 10 && memcmp(s_idxq[r].wire, "t:warning ", 10) == 0) ||
-                (s_idxq[r].len > 7 && memcmp(s_idxq[r].wire, "t:info ", 7) == 0)) {
+            if (xprs_is_type(s_idxq[r].wire, s_idxq[r].len, "warning") ||
+                xprs_is_type(s_idxq[r].wire, s_idxq[r].len, "info")) {
                 s_alrt_due_s = (uint32_t)(esp_timer_get_time() / 1000000) + 10;
                 s_alrt_dirty = true;
             }
@@ -10202,11 +10245,16 @@ static void idx_task(void *arg)
             if (all) last_claimask_all_s = now_s;
             char w[XPRS_MAX_WIRE + 1], ts[32];
             time_field(ts, sizeof ts);
-            const char *npub = nostr_keys_get_npub();
-            int n = snprintf(w, sizeof w, "t:request f:%s q:owner scope:local %s%s%s",
-                             s_call, ts, npub && npub[0] ? " k:" : "",
-                             npub && npub[0] ? npub : "");
-            if (n > 0 && n < (int)sizeof w) {
+            xprs_t p;
+            xprs_init(&p);
+            xprs_put(&p, "t", "request");
+            xprs_put(&p, "f", s_call);
+            xprs_put(&p, "q", "owner");
+            xprs_put(&p, "scope", "local");
+            xprs_put_fields(&p, ts);
+            xprs_put(&p, "k", nostr_keys_get_npub());
+            int n = xprs_encode(&p, w, sizeof w);
+            if (n > 0) {
                 n = sign_wire(w, n, sizeof w);
                 if (all) {
                     xprslan_send(w, n);
@@ -10301,16 +10349,25 @@ static void idx_task(void *arg)
             else
                 snprintf(sbuf, sizeof sbuf, "%s", serve);
             if (strcmp(sbuf, "none") == 0) { last_announce_s = now_s; goto no_announce; }
-            int n = snprintf(w, sizeof w,
-                             "t:service f:%s serve:%s count:%lu fw:%s",
-                             s_call, sbuf, (unsigned long)st.count,
-                             xota_version());
-            if (held > 0 && n > 0 && n < (int)sizeof w)
-                n += snprintf(w + n, sizeof w - (size_t)n, " mail:%d", held);
+            char cnt[12], mailv[12] = "", diag[96];
+            snprintf(cnt, sizeof cnt, "%lu", (unsigned long)st.count);
+            if (held > 0) snprintf(mailv, sizeof mailv, "%d", held);
             /* uptime, health word, last crash: a few bytes on a packet that
              * goes out anyway, so a sick node is visible without an ask. */
-            if (n > 0 && n < (int)sizeof w)
-                n += xdiag_beacon_fields(w + n, (int)sizeof w - n);
+            xdiag_beacon_fields(diag, (int)sizeof diag);
+            xprs_t p;
+            xprs_init(&p);
+            xprs_put(&p, "t", "service");
+            xprs_put(&p, "f", s_call);
+            xprs_put(&p, "serve", sbuf);
+            xprs_put(&p, "count", cnt);
+            xprs_put(&p, "fw", xota_version());
+            xprs_put(&p, "mail", mailv);
+            int head = p.n;
+            xprs_put_fields(&p, diag);
+            int n = xprs_encode(&p, w, sizeof w);
+            if (n <= 0) { p.n = head; n = xprs_encode(&p, w, sizeof w); }
+            if (n <= 0) goto no_announce;
             n = sign_wire(w, n, sizeof w);
             xprsnow_send(w, n);
             xprslan_send(w, n);
@@ -10340,10 +10397,16 @@ no_announce:
             s_qpol.pending = false;
             char w[XPRS_MAX_WIRE + 1], ts[32];
             time_field(ts, sizeof ts);
-            int n = snprintf(w, sizeof w,
-                             "t:observation f:%s d:%s %s s:policy %s",
-                             s_call, to, ts, pol_keys());
-            if (n > 0 && n < (int)sizeof w) {
+            xprs_t p;
+            xprs_init(&p);
+            xprs_put(&p, "t", "observation");
+            xprs_put(&p, "f", s_call);
+            xprs_put(&p, "d", to);
+            xprs_put_fields(&p, ts);
+            xprs_put(&p, "s", "policy");
+            xprs_put_fields(&p, pol_keys());
+            int n = xprs_encode(&p, w, sizeof w);
+            if (n > 0) {
                 n = sign_wire(w, n, sizeof w);
                 idx_air(bearer, w, n);
             }
@@ -10355,8 +10418,15 @@ no_announce:
             for (int i = 0; i < s_posask.n; i++) {
                 char w[XPRS_MAX_WIRE + 1], ts[32];
                 time_field(ts, sizeof ts);
-                int n = snprintf(w, sizeof w, "t:request f:%s d:%s %s q:pos", s_call, s_posask.to[i], ts);
-                if (n <= 0 || n >= (int)sizeof w) continue;
+                xprs_t p;
+                xprs_init(&p);
+                xprs_put(&p, "t", "request");
+                xprs_put(&p, "f", s_call);
+                xprs_put(&p, "d", s_posask.to[i]);
+                xprs_put_fields(&p, ts);
+                xprs_put(&p, "q", "pos");
+                int n = xprs_encode(&p, w, sizeof w);
+                if (n <= 0) continue;
                 n = sign_wire(w, n, sizeof w);
                 idx_air(s_posask.bearer[i], w, n);
                 ESP_LOGI(TAG, "pos: asked %s on %s", s_posask.to[i], s_posask.bearer[i]);
@@ -10521,12 +10591,19 @@ no_announce:
             char w[XPRSIDX_WIRE_MAX + 1];
             char ts[32];
             time_field(ts, sizeof ts);   /* ts:, or epoch: with no clock */
-            int n = snprintf(w, sizeof w,
-                             "t:observation f:%s d:%s %s s:mail mail:%d",
-                             s_call, to, ts, held);
-            if (call[0] && n > 0 && n < (int)sizeof w)
-                n += snprintf(w + n, sizeof w - (size_t)n, " only:%s", call);
-            if (n > 0 && n < (int)sizeof w) {
+            char heldv[12];
+            snprintf(heldv, sizeof heldv, "%d", held);
+            xprs_t p;
+            xprs_init(&p);
+            xprs_put(&p, "t", "observation");
+            xprs_put(&p, "f", s_call);
+            xprs_put(&p, "d", to);
+            xprs_put_fields(&p, ts);
+            xprs_put(&p, "s", "mail");
+            xprs_put(&p, "mail", heldv);
+            xprs_put(&p, "only", call);
+            int n = xprs_encode(&p, w, sizeof w);
+            if (n > 0) {
                 n = sign_wire(w, n, sizeof w);
                 idx_air(bearer, w, n);
             }
@@ -10571,9 +10648,15 @@ no_announce:
                 xprs_id_of(s_rcpt_out.wire, s_rcpt_out.len, id)) {
                 char w[XPRS_MAX_WIRE + 1], ts[24];
                 time_field(ts, sizeof ts);
-                int n = snprintf(w, sizeof w,
-                                 "t:receipt f:%s d:%s %s r:%s s:ack",
-                                 s_call, from, ts, id);
+                xprs_t *p = &mp;     /* read; now the answer is built in it */
+                xprs_init(p);
+                xprs_put(p, "t", "receipt");
+                xprs_put(p, "f", s_call);
+                xprs_put(p, "d", from);
+                xprs_put_fields(p, ts);
+                xprs_put(p, "r", id);
+                xprs_put(p, "s", "ack");
+                int n = xprs_encode(p, w, sizeof w);
                 if (n > 0 && n <= XPRS_MAX_WIRE) {
                     n = sign_wire(w, n, (int)sizeof w);
                     idx_air(s_rcpt_out.bearer, w, n);
@@ -10995,20 +11078,25 @@ named_done:
             time_t t2 = time(NULL);
             gmtime_r(&t2, &tmv);
             strftime(nowts, sizeof nowts, "%Y-%m-%d_%H:%M:%S", &tmv);
-            char until[32] = "";
+            char until[24] = "";
             if (s_cu.until) {
                 /* Continuing a 206: serve what is OLDER than this. */
-                char u[24];
                 time_t tu = (time_t)s_cu.until;
                 gmtime_r(&tu, &tmv);
-                strftime(u, sizeof u, "%Y-%m-%d_%H:%M:%S", &tmv);
-                snprintf(until, sizeof until, " until:%s", u);
+                strftime(until, sizeof until, "%Y-%m-%d_%H:%M:%S", &tmv);
             }
             char ask[XPRSIDX_WIRE_MAX + 1];
-            int an = snprintf(ask, sizeof ask,
-                              "t:command f:%s d:%s ts:%s cmd:history since:%s%s",
-                              s_call, s_cu.call, nowts, since, until);
-            if (an > 0 && an < (int)sizeof ask) {
+            xprs_t p;
+            xprs_init(&p);
+            xprs_put(&p, "t", "command");
+            xprs_put(&p, "f", s_call);
+            xprs_put(&p, "d", s_cu.call);
+            xprs_put(&p, "ts", nowts);
+            xprs_put(&p, "cmd", "history");
+            xprs_put(&p, "since", since);
+            xprs_put(&p, "until", until);
+            int an = xprs_encode(&p, ask, sizeof ask);
+            if (an > 0) {
                 an = sign_wire(ask, an, sizeof ask);
                 /*
                  * Addressed Reticulum FIRST when the peer can be reached that
@@ -11054,19 +11142,18 @@ named_done:
                 snprintf(ts, sizeof ts, "epoch:0.%u",
                          (unsigned)(esp_timer_get_time() / 1000000));
             }
-            char where[24] = "";
-            if (s_outbox.kind == RM_LOCAL)
-                snprintf(where, sizeof where, " scope:local");
-            else if (s_outbox.kind == RM_REGIONAL)
-                snprintf(where, sizeof where, " scope:regional");
-            else if (s_outbox.kind == RM_FIXED)
-                snprintf(where, sizeof where, " d:%s", s_outbox.to);
+            xprs_t p;
+            xprs_init(&p);
+            xprs_put(&p, "t", s_outbox.kind == RM_SOCIAL ? "status" : "message");
+            xprs_put(&p, "f", s_call);
+            xprs_put_fields(&p, ts);
+            if (s_outbox.kind == RM_LOCAL) xprs_put(&p, "scope", "local");
+            else if (s_outbox.kind == RM_REGIONAL) xprs_put(&p, "scope", "regional");
+            else if (s_outbox.kind == RM_FIXED) xprs_put(&p, "d", s_outbox.to);
+            xprs_put(&p, "m", s_outbox.text);
 
             char wire[XPRS_MAX_WIRE + 1];
-            int wn = snprintf(wire, sizeof wire, "%s f:%s %s%s m:%s",
-                              s_outbox.kind == RM_SOCIAL ? "t:status"
-                                                         : "t:message",
-                              s_call, ts, where, s_outbox.text);
+            int wn = xprs_encode(&p, wire, sizeof wire);
             if (wn > 0 && wn <= XPRS_MAX_WIRE) {
                 wn = sign_wire(wire, wn, sizeof wire);
                 if (wn <= XPRS_MAX_WIRE && api_send_wire(wire, wn, NULL, NULL, 0))
@@ -11530,18 +11617,9 @@ static bool api_send_wire(const char *wire, int len, const char *bearer,
     char kdst[XPRS_CALL_LEN] = "";
     bool mail = false;
     if (strcmp(stype, "message") == 0 || strcmp(stype, "file") == 0) {
-        /* d: found in the header without a second parse on this stack (two
-         * are on it already): a field before m: (section 4: only sig: and via: follow it). */
-        for (int i = 0; i + 3 < len; i++) {
-            if (wire[i] != ' ') continue;
-            if (wire[i + 1] == 'm' && wire[i + 2] == ':') break;
-            if (wire[i + 1] != 'd' || wire[i + 2] != ':') continue;
-            size_t k = 0;
-            for (int c = i + 3; c < len && wire[c] != ' ' && k < sizeof kdst - 1; c++)
-                kdst[k++] = wire[c];
-            kdst[k] = 0;
-            break;
-        }
+        /* d: peeked without a second parse on this stack (two are on it
+         * already). */
+        xprs_peek_str(wire, len, "d", kdst, sizeof kdst);
         mail = kdst[0] && kdst[0] != '#';
     }
     if (sender[0] && !ours && s_index && xcfg_get_bool("index_on", true) &&

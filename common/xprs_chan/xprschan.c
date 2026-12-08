@@ -457,7 +457,7 @@ static bool xc_do_invite(const char *peer, uint8_t channel, uint32_t seconds,
         gmtime_r(&tt, &g);
         /* Clamped fields: gmtime_r cannot return out-of-range values, but the
          * compiler cannot know that and refuses the format otherwise. */
-        snprintf(until, sizeof until, " until:%04d-%02d-%02d_%02d:%02d:%02d",
+        snprintf(until, sizeof until, "%04d-%02d-%02d_%02d:%02d:%02d",
                  (g.tm_year + 1900) % 10000, (g.tm_mon + 1) % 100,
                  g.tm_mday % 100, g.tm_hour % 100, g.tm_min % 100,
                  g.tm_sec % 100);
@@ -473,10 +473,19 @@ static bool xc_do_invite(const char *peer, uint8_t channel, uint32_t seconds,
         xc_delay_ms(150);
     }
 
-    char wire[XPRS_MAX_WIRE + 1];
-    int n = snprintf(wire, sizeof wire,
-                     "t:channel f:%s d:%s link:espnow ch:%u%s q:ack %s",
-                     s_call, peer, channel, until, ts);
+    char wire[XPRS_MAX_WIRE + 1], chs[8];
+    snprintf(chs, sizeof chs, "%u", channel);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "channel");
+    xprs_put(&p, "f", s_call);
+    xprs_put(&p, "d", peer);
+    xprs_put(&p, "link", "espnow");
+    xprs_put(&p, "ch", chs);
+    xprs_put(&p, "until", until);
+    xprs_put(&p, "q", "ack");
+    xprs_put_fields(&p, ts);
+    int n = xprs_encode(&p, wire, sizeof wire);
     if (n <= 0 || n > XPRS_MAX_WIRE) {
         XC_LOGW("the invitation does not fit in a packet (%d bytes)", n);
         return false;
@@ -572,10 +581,15 @@ static bool xc_on_invite(const xprs_t *p, const char *wire, int len)
         /* §23.7: an invitee without the hardware answers s:no, and the pair
          * uses what they already share. Saying so is cheaper for both than
          * silence, which the inviter must wait out. */
-        int n = snprintf(reply, sizeof reply,
-                         "t:receipt f:%s d:%s r:%s s:no m:%s",
-                         s_call, from, id,
-                         ours ? "busy" : "no espnow channel here");
+        xprs_t q;
+        xprs_init(&q);
+        xprs_put(&q, "t", "receipt");
+        xprs_put(&q, "f", s_call);
+        xprs_put(&q, "d", from);
+        xprs_put(&q, "r", id);
+        xprs_put(&q, "s", "no");
+        xprs_put(&q, "m", ours ? "busy" : "no espnow channel here");
+        int n = xprs_encode(&q, reply, sizeof reply);
         if (n > 0) xc_air_signed(reply, n);
         return true;
     }
@@ -585,8 +599,14 @@ static bool xc_on_invite(const xprs_t *p, const char *wire, int len)
 
     /* Step 2: accept ON THE COMMONS. The acceptance is the commitment, so it
      * is composed once and kept — step 4 re-airs this exact packet. */
-    int n = snprintf(s_accept_wire, sizeof s_accept_wire,
-                     "t:receipt f:%s d:%s r:%s s:ack", s_call, from, id);
+    xprs_t q;
+    xprs_init(&q);
+    xprs_put(&q, "t", "receipt");
+    xprs_put(&q, "f", s_call);
+    xprs_put(&q, "d", from);
+    xprs_put(&q, "r", id);
+    xprs_put(&q, "s", "ack");
+    int n = xprs_encode(&q, s_accept_wire, sizeof s_accept_wire);
     if (n <= 0) return true;
     if (s_ops.sign) n = s_ops.sign(s_accept_wire, n, (int)sizeof s_accept_wire);
     s_accept_len = n;

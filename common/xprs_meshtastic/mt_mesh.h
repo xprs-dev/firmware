@@ -367,6 +367,7 @@ typedef struct {
     /* Scratch, owned by the instance: the bearer task's stack is 5 KB and
      * shared with every other bearer (docs/esp32.md, the stack floors). */
     xprs_t          xp;
+    xprs_t          xb;              /* a packet being built */
     uint8_t         buf[MT_FRAME_MAX];
     uint8_t         frame[MT_FRAME_MAX];
     char            wire[XPRS_MAX_WIRE + 64];

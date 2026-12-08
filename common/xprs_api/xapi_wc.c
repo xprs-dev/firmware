@@ -966,20 +966,14 @@ void xapi_wc_public_poll(void)
             ESP_LOGI(TAG, "public rooms: a listed moderator removed a message");
 }
 
-static bool pm_has(const char *w, int len, const char *word)
-{
-    int n = (int)strlen(word);
-    for (int i = 0; i + n <= len; i++)
-        if (w[i] == word[0] && memcmp(w + i, word, (size_t)n) == 0) return true;
-    return false;
-}
-
 void xapi_wc_public_heard(const char *wire, int len)
 {
     /* Every packet the station hears comes through here: one compare for
      * all but an act. The check itself waits for a visitor. */
-    if (len < 12 || len > XPRS_MAX_WIRE || strncmp(wire, "t:moderate ", 11) != 0) return;
-    if (pm_has(wire, len, " d:") || !pm_has(wire, len, " remove:message")) return;
+    if (len > XPRS_MAX_WIRE || !xprs_is_type(wire, len, "moderate")) return;
+    char rm[12];
+    if (xprs_peek(wire, len, "d", NULL) ||
+        !xprs_peek_str(wire, len, "remove", rm, sizeof rm) || strcmp(rm, "message") != 0) return;
     portENTER_CRITICAL(&s_pm_mux);
     if (s_pm_nheard >= PM_HEARD) {          /* the oldest gives way */
         memmove(s_pm_heard[0], s_pm_heard[1], sizeof s_pm_heard[0] * (PM_HEARD - 1));

@@ -25,6 +25,7 @@
 #include "xprs_config.h"
 #include "xprs_auth.h"
 #include "xprssig.h"
+#include "xprs.h"
 
 static const char *TAG = "xota";
 
@@ -185,17 +186,21 @@ static void air_result(const char *to, const char *bearer, const char *id,
         gmtime_r(&t, &tmv);
         strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tmv);
     }
-    char wire[251];
-    int n = snprintf(wire, sizeof wire,
-                     "t:result f:%s d:%s%s%s r:%s code:%d%s",
-                     s_cfg.callsign ? s_cfg.callsign : "?", to,
-                     ts[0] ? " ts:" : "", ts[0] ? ts : "", id, code,
-                     xauth_back(id));     /* back the way it came (XPRS.md 11.4) */
-    if (fw && fw[0] && n > 0 && n < (int)sizeof wire)
-        n += snprintf(wire + n, sizeof wire - n, " fw:%s", fw);
-    if (msg && msg[0] && n > 0 && n < (int)sizeof wire)
-        n += snprintf(wire + n, sizeof wire - n, " m:%s", msg);
-    if (n <= 0 || n >= (int)sizeof wire) return;
+    char wire[251], cs[12];
+    snprintf(cs, sizeof cs, "%d", code);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "result");
+    xprs_put(&p, "f", s_cfg.callsign && s_cfg.callsign[0] ? s_cfg.callsign : "?");
+    xprs_put(&p, "d", to);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, "r", id);
+    xprs_put(&p, "code", cs);
+    xprs_put(&p, "relay", xauth_back(id));   /* back the way it came (XPRS.md 11.4) */
+    xprs_put(&p, "fw", fw);
+    xprs_put(&p, "m", msg);
+    int n = xprs_encode(&p, wire, sizeof wire);
+    if (n <= 0) return;
     s_cfg.air(bearer && bearer[0] ? bearer : "lan", wire, n);
 }
 

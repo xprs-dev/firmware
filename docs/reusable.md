@@ -75,7 +75,15 @@ reuse potential.
   to QoS.md and here.
 - **`xprs_codec` (`xprs_*`)** — the 250-byte text wire, the §5 identifier
   (sig/via removed), `xprs_looks_like`, `xprs_append_via`. One grammar, every
-  client (firmware, hotspot page, phone app).
+  client (firmware, hotspot page, phone app). The ONLY place a packet is built
+  or read in C: build with `xprs_init` + `xprs_put`/`xprs_put_n` (a fragment a
+  station composes once, like `time_field`'s "ts:..." or a result's state,
+  goes in with `xprs_put_fields`) and `xprs_encode` (t first, put order, then
+  m:, sig:, via:; refuses a space outside m:); read with `xprs_parse` +
+  `xprs_get`/`xprs_get_str`/`xprs_type`, or, on a hot receive path with no
+  room for an `xprs_t`, `xprs_is_type` / `xprs_peek` / `xprs_peek_str` /
+  `xprs_scope_reach_wire`. Shed fields to fit with `xprs_index_of` + `p.n`.
+  Never `snprintf("t:... k:%s")`, `strcat(" m:")` or `strstr(wire, " k:")`.
 
 ## The station's profile (docs/profiles.md)
 

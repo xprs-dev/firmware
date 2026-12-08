@@ -100,10 +100,9 @@ static void xb_cancel(xb_t *b, const char *id)
 /*
  * Is this packet one the emergency reserve exists for?
  *
- * A token walk, deliberately not xprs_parse: an xprs_t is 512 bytes and
+ * A peek, deliberately not xprs_parse: an xprs_t is 512 bytes and
  * xb_queue_relay already holds one on this stack -- this tree has stack
- * scars in exactly that shape. xprs_looks_like has already guaranteed the
- * wire begins "t:", so the type is the first token.
+ * scars in exactly that shape.
  */
 static bool (*s_prio_hook)(const char *wire, int len);
 
@@ -117,16 +116,9 @@ static bool xb_is_priority(const char *wire, int len)
     /* The station's own answer first: 25.9's `first:` is somebody the owner
      * named, and the owner outranks this function's opinion of the packet. */
     if (s_prio_hook && s_prio_hook(wire, len)) return true;
-    if (len >= 6 && memcmp(wire, "t:sos", 5) == 0 &&
-        (wire[5] == ' ' || len == 5)) return true;
-    if (len >= 10 && memcmp(wire, "t:warning", 9) == 0 &&
-        (wire[9] == ' ' || len == 9)) return true;
-    for (int i = 0; i + 11 <= len; i++) {
-        if (wire[i] == ' ' && memcmp(wire + i, " urg:urgent", 11) == 0 &&
-            (i + 11 == len || wire[i + 11] == ' '))
-            return true;
-    }
-    return false;
+    if (xprs_is_type(wire, len, "sos") || xprs_is_type(wire, len, "warning")) return true;
+    char urg[8];
+    return xprs_peek_str(wire, len, "urg", urg, sizeof urg) && strcmp(urg, "urgent") == 0;
 }
 
 /* Roll the ledger's window forward. Bounded: a gap beyond two full windows

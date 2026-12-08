@@ -161,27 +161,31 @@ void xfw_start(const xfw_cfg_t *cfg)
 
 /* ── wires ───────────────────────────────────────────────────────────── */
 
-void xfw_on_wire(const char *wire, int len)
+void xfw_on_wire(const xprs_t *p, const char *wire, int len)
 {
-    if (!s_on || !wire || len <= 0 || len > XPRS_MAX_WIRE) return;
+    if (!s_on || !p || !wire || len <= 0 || len > XPRS_MAX_WIRE) return;
     /* Cheap tests only here: the type and who it is from or for. */
-    if (strncmp(wire, "t:file ", 7) == 0) {
+    char type[8];
+    xprs_type(p, type, sizeof type);
+    if (strcmp(type, "file") == 0) {
         /* The publisher's, and about THIS board: a release airs a
          * description per board in one burst, and parking space is for
          * the one that matters. */
         if (!s_have_key || !s_cfg.board) return;
-        const char *f = strstr(wire, " f:");
-        if (!f || !same_call(f + 3, s_pub_call)) return;
-        const char *nm = strstr(wire, " name:");
+        char f[XPRS_CALL_LEN_MAX];
+        if (!xprs_get_str(p, "f", f, sizeof f) || !same_call(f, s_pub_call)) return;
+        int nl = 0;
+        const char *nm = xprs_get(p, "name", &nl);
         if (!nm) return;
-        size_t bl = strlen(s_cfg.board);
+        int bl = (int)strlen(s_cfg.board);
         /* An errand wants another board's description, whichever it is:
          * the digest decides, in consider(). */
-        if (!s_err.open && (strncmp(nm + 6, s_cfg.board, bl) != 0 || nm[6 + bl] != '-')) return;
-    } else if (strncmp(wire, "t:result ", 9) == 0) {
+        if (!s_err.open && (nl <= bl || strncmp(nm, s_cfg.board, (size_t)bl) != 0 || nm[bl] != '-')) return;
+    } else if (strcmp(type, "result") == 0) {
         if (s_f.state != ST_ASKED) return;
-        const char *r = strstr(wire, " r:");
-        if (!r || strncmp(r + 3, s_f.ask_id, strlen(s_f.ask_id)) != 0) return;
+        int rl = 0, il = (int)strlen(s_f.ask_id);
+        const char *r = xprs_get(p, "r", &rl);
+        if (!r || rl < il || strncmp(r, s_f.ask_id, (size_t)il) != 0) return;
     } else {
         return;
     }
@@ -348,9 +352,18 @@ static bool ask_publisher(void)
     gmtime_r(&ts0, &tmv);
     strftime(since, sizeof since, "%Y-%m-%d_%H:%M:%S", &tmv);
     char w[XPRS_MAX_WIRE + 1];
-    int n = snprintf(w, sizeof w, "t:command f:%s d:%s ts:%s cmd:history kind:file only:%s since:%s",
-                 s_cfg.self ? s_cfg.self : "", arch, ts, s_pub_call, since);
-    if (n <= 0 || n >= (int)sizeof w) return false;
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "command");
+    xprs_put(&p, "f", s_cfg.self);
+    xprs_put(&p, "d", arch);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, "cmd", "history");
+    xprs_put(&p, "kind", "file");
+    xprs_put(&p, "only", s_pub_call);
+    xprs_put(&p, "since", since);
+    int n = xprs_encode(&p, w, sizeof w);
+    if (n <= 0) return false;
     n = s_cfg.sign(w, n, (int)sizeof w);
     if (n <= 0 || !s_cfg.send_to(arch, w, n)) return false;
     s_asks++;
@@ -428,12 +441,20 @@ static void start_fetch(uint32_t now)
         if (bits) ref[o++] = b64[(acc << (6 - bits)) & 63];
         ref[o] = 0;
     }
-    n = snprintf(w, sizeof w, "t:command f:%s d:%s ts:%s cmd:file file:%s.bin",
-                 s_cfg.self ? s_cfg.self : "", holder, ts, ref);
-    if (n <= 0 || n >= (int)sizeof w) return;
+    char file[56];
+    snprintf(file, sizeof file, "%s.bin", ref);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "command");
+    xprs_put(&p, "f", s_cfg.self);
+    xprs_put(&p, "d", holder);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, "cmd", "file");
+    xprs_put(&p, "file", file);
+    n = xprs_encode(&p, w, sizeof w);
+    if (n <= 0) return;
     n = s_cfg.sign(w, n, (int)sizeof w);
     if (n <= 0) return;
-    xprs_t p;
     if (!xprs_parse(w, n, &p)) return;
     memset(&s_f, 0, sizeof s_f);
     xprs_id(&p, s_f.ask_id);

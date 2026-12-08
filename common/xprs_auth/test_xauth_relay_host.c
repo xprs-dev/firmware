@@ -81,7 +81,7 @@ int main(void)
     signed_command(w, sizeof w, call, "X1X270,X333SM", "update", priv);
     relayed(r, sizeof r, w, "X1X270,X333SM");
     CHECK(gate(r, id, &prev) == XAUTH_OK, "a relayed command is acted on (%s)", r);
-    CHECK(strcmp(xauth_back(id), " relay:X333SM,X1X270") == 0, "the road back: '%s'", xauth_back(id));
+    CHECK(strcmp(xauth_back(id), "X333SM,X1X270") == 0, "the road back: '%s'", xauth_back(id));
 
     /* The same command by another road is the same command: answered, not
      * acted on twice. */
@@ -98,7 +98,7 @@ int main(void)
     signed_command(w, sizeof w, call, "", "zdiag", priv);
     relayed(r, sizeof r, w, "X3SQS6");
     CHECK(gate(r, id, &prev) == XAUTH_OK, "the relayed copy first");
-    CHECK(strcmp(xauth_back(id), " relay:X3SQS6") == 0, "answered by the relay for now: '%s'", xauth_back(id));
+    CHECK(strcmp(xauth_back(id), "X3SQS6") == 0, "answered by the relay for now: '%s'", xauth_back(id));
     xauth_remember(id, 200);
     CHECK(gate(w, id2, &prev) == XAUTH_REPEAT && strcmp(id, id2) == 0, "the direct copy is the same command");
     CHECK(strcmp(xauth_back(id), "") == 0, "and now it is answered straight back: '%s'", xauth_back(id));
@@ -120,7 +120,7 @@ int main(void)
     signed_command(w, sizeof w, call, "", "zchan", priv);
     relayed(r, sizeof r, w, "X3ARK");
     CHECK(gate(r, id, &prev) == XAUTH_OK, "a command relayed unasked is acted on");
-    CHECK(strcmp(xauth_back(id), " relay:X3ARK") == 0, "one hop back: '%s'", xauth_back(id));
+    CHECK(strcmp(xauth_back(id), "X3ARK") == 0, "one hop back: '%s'", xauth_back(id));
 
     /* A relay that rewrites the path the author asked for breaks the
      * signature: dropped. */

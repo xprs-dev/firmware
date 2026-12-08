@@ -33,6 +33,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "rns.h"
+#include "xprs.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -99,10 +100,10 @@ typedef struct {
 bool xfw_errand(const uint8_t sha[32], const xfw_errand_sink_t *sink);
 bool xfw_errand_active(void);
 
-/** Every heard wire, from any task: cheap unless it is a `t:file` from the
- *  publisher or a `t:result` for an ask of ours, which are parked for
- *  xfw_poll(). */
-void xfw_on_wire(const char *wire, int len);
+/** Every heard wire, from any task, with its parse [p]: cheap unless it is
+ *  a `t:file` from the publisher or a `t:result` for an ask of ours, which
+ *  are parked for xfw_poll(). */
+void xfw_on_wire(const xprs_t *p, const char *wire, int len);
 
 /** A packet addressed to a link (dest LINK) or an LRPROOF, from the uplink's
  *  task. Ignored unless a fetch is open. */

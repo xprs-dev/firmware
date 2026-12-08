@@ -24,12 +24,13 @@ extern "C" {
 #endif
 
 /**
- * @brief Append `sig:` to @p wire in place, signed with @p priv.
+ * @brief Sign @p wire in place with @p priv.
  *
- * Inserted BEFORE `m:` when the packet has one, because `m:` is greedy and must
- * stay last (§4). Returns the new length, or the old one when there is no room
- * (§9.1.1) or no key — an unsigned packet is legitimate and better than a
- * truncated one.
+ * The codec rewrites it with `sig:` in its place: after `m:`, before `via:`
+ * (§4), over the text xprs_signed_text gives (§9.1). Returns the new length,
+ * or the old one when there is no room (§9.1.1), no key, the packet does not
+ * parse or is signed already — an unsigned packet is legitimate and better
+ * than a truncated one.
  */
 int xprsid_sign(char *wire, int len, int cap, const uint8_t priv[32]);
 

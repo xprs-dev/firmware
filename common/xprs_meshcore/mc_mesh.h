@@ -314,6 +314,7 @@ typedef struct {
     /* Scratch, owned by the instance: the bearer task's stack is shared
      * with every other bearer (docs/esp32.md, the stack floors). */
     xprs_t          xp;
+    xprs_t          xb;              /* a packet being built */
     uint8_t         payload[MC_PAYLOAD_MAX];
     uint8_t         frame[MC_FRAME_MAX];
     char            wire[XPRS_MAX_WIRE + 64];

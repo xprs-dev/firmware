@@ -126,6 +126,61 @@ bool xprs_parse(const char *wire, int len, xprs_t *out)
     return true;
 }
 
+bool xprs_is_type(const char *wire, int len, const char *type)
+{
+    int tl = type ? (int)strlen(type) : 0;
+    if (!wire || tl == 0 || len < 2 + tl) return false;
+    if (wire[0] != 't' || wire[1] != ':' || memcmp(wire + 2, type, (size_t)tl) != 0)
+        return false;
+    return len == 2 + tl || wire[2 + tl] == ' ';
+}
+
+const char *xprs_peek(const char *wire, int len, const char *key, int *vlen)
+{
+    if (vlen) *vlen = 0;
+    int kl = key ? (int)strlen(key) : 0;
+    if (!wire || kl == 0 || len < 2 || wire[0] != 't' || wire[1] != ':') return NULL;
+    int i = 0;
+    while (i < len) {
+        int end = i;
+        while (end < len && wire[end] != ' ') end++;
+        if (end - i >= 2 && wire[i] == 'm' && wire[i + 1] == ':') {
+            /* The message runs on; only sig: and via: follow it, read off
+             * the end exactly as xprs_parse reads them. */
+            int mend = len, vs = -1, ve = 0;
+            int at = trailer_at(wire, i + 2, mend, "via", via_ok);
+            if (at >= 0) {
+                if (kl == 3 && memcmp(key, "via", 3) == 0) { vs = at + 5; ve = mend; }
+                mend = at;
+            }
+            at = trailer_at(wire, i + 2, mend, "sig", sig_ok);
+            if (at >= 0 && kl == 3 && memcmp(key, "sig", 3) == 0) { vs = at + 5; ve = mend; }
+            if (vs < 0) return NULL;
+            if (vlen) *vlen = ve - vs;
+            return wire + vs;
+        }
+        if (end - i > kl && wire[i + kl] == ':' && memcmp(wire + i, key, (size_t)kl) == 0) {
+            if (vlen) *vlen = end - i - kl - 1;
+            return wire + i + kl + 1;
+        }
+        i = end + 1;
+    }
+    return NULL;
+}
+
+bool xprs_peek_str(const char *wire, int len, const char *key, char *out, int cap)
+{
+    if (cap > 0) out[0] = 0;
+    int vl = 0;
+    const char *v = xprs_peek(wire, len, key, &vl);
+    if (!v) return false;
+    if (cap <= 0) return true;
+    if (vl > cap - 1) vl = cap - 1;
+    memcpy(out, v, (size_t)vl);
+    out[vl] = 0;
+    return true;
+}
+
 static bool key_is(const xprs_field_t *f, const char *key)
 {
     return f->klen == strlen(key) && memcmp(f->key, key, f->klen) == 0;
@@ -141,6 +196,13 @@ const char *xprs_get(const xprs_t *p, const char *key, int *vlen)
     }
     if (vlen) *vlen = 0;
     return NULL;
+}
+
+int xprs_index_of(const xprs_t *p, const char *key, int from)
+{
+    for (int i = from < 0 ? 0 : from; i < p->n; i++)
+        if (key_is(&p->f[i], key)) return i;
+    return -1;
 }
 
 bool xprs_get_str(const xprs_t *p, const char *key, char *out, int cap)
@@ -191,6 +253,15 @@ static int encode_ex(const xprs_t *p, bool skip_sig_via,
                      const char *rep_key, const char *rep_val,
                      char *out, int cap)
 {
+    /* A spoilt build (a refused put) and a value that would break the
+     * line apart are not encoded. Parsed packets never hold either. */
+    if (p->n < 0 || p->n > XPRS_MAX_FIELDS) return -1;
+    for (int i = 0; i < p->n; i++) {
+        const xprs_field_t *f = &p->f[i];
+        if (f->klen == 0) return -1;
+        if (rank_of(f->key, f->klen) == 1) continue;
+        if (memchr(f->val, ' ', f->vlen)) return -1;
+    }
     int n = 0;
     bool replaced = false;
     int rep_klen = rep_key ? (int)strlen(rep_key) : 0;
@@ -219,6 +290,61 @@ static int encode_ex(const xprs_t *p, bool skip_sig_via,
     }
     out[n] = 0;
     return n;
+}
+
+void xprs_init(xprs_t *p)
+{
+    p->n = 0;
+}
+
+/* A refused put leaves a field with no key, which encode_ex refuses. */
+static bool spoil(xprs_t *p)
+{
+    if (p->n < 0) p->n = 0;
+    xprs_field_t *f = &p->f[p->n < XPRS_MAX_FIELDS ? p->n++ : XPRS_MAX_FIELDS - 1];
+    f->key = ""; f->klen = 0; f->val = ""; f->vlen = 0;
+    return false;
+}
+
+bool xprs_put_n(xprs_t *p, const char *key, const char *val, int vlen)
+{
+    if (!val || vlen <= 0) return true;              /* nothing to say */
+    int kl = key ? (int)strlen(key) : 0;
+    if (!key_ok(key, kl)) return spoil(p);
+    if (vlen > XPRS_MAX_WIRE) return spoil(p);
+    if (rank_of(key, kl) != 1 && memchr(val, ' ', (size_t)vlen)) return spoil(p);
+    if (p->n < 0 || p->n >= XPRS_MAX_FIELDS) return spoil(p);
+    xprs_field_t *f = &p->f[p->n++];
+    f->key = key; f->klen = (uint16_t)kl;
+    f->val = val; f->vlen = (uint16_t)vlen;
+    return true;
+}
+
+bool xprs_put(xprs_t *p, const char *key, const char *val)
+{
+    return xprs_put_n(p, key, val, val ? (int)strlen(val) : 0);
+}
+
+bool xprs_put_fields(xprs_t *p, const char *text)
+{
+    if (!text) return true;
+    int len = (int)strlen(text), i = 0;
+    while (i < len) {
+        int end = i;
+        while (end < len && text[end] != ' ') end++;
+        if (end == i) { i++; continue; }              /* a spare space */
+        int colon = i;
+        while (colon < end && text[colon] != ':') colon++;
+        if (colon == end || !key_ok(text + i, colon - i)) return spoil(p);
+        if (colon - i == 1 && text[i] == 'm') end = len;  /* the rest is the message */
+        if (colon + 1 == end) { i = end + 1; continue; }  /* empty: skipped, as a put */
+        if (p->n < 0 || p->n >= XPRS_MAX_FIELDS) return spoil(p);
+        xprs_field_t *f = &p->f[p->n++];
+        f->key = text + i; f->klen = (uint16_t)(colon - i);
+        f->val = text + colon + 1; f->vlen = (uint16_t)(end - colon - 1);
+        i = end + 1;
+    }
+    return true;
 }
 
 int xprs_encode(const xprs_t *p, char *out, int cap)

@@ -211,21 +211,21 @@ static int back_slot(const char *id)
 static void note_back(const char *id, const char *via, int vlen)
 {
     char rev[64];
-    int n = snprintf(rev, sizeof rev, " relay:");
+    int n = 0;
     int end = vlen;
     while (end > 0 && n < (int)sizeof rev - 1) {          /* last hop first */
         int start = end;
         while (start > 0 && via[start - 1] != ',') start--;
         int len = end - start;
         if (len > 0 && n + len + 1 < (int)sizeof rev) {
-            if (n > 7) rev[n++] = ',';
+            if (n > 0) rev[n++] = ',';
             memcpy(rev + n, via + start, (size_t)len);
             n += len;
         }
         end = start - 1;
     }
     rev[n] = 0;
-    if (n <= 7) return;
+    if (n == 0) return;
     int i = back_slot(id);
     if (!s_back[i].direct) snprintf(s_back[i].back, sizeof s_back[i].back, "%s", rev);
 }

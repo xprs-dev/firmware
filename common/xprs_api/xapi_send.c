@@ -124,7 +124,7 @@ esp_err_t xprs_api_send_handler(httpd_req_t *req, char *buf, size_t cap,
      * it -- including the callsign it wrote into f:. */
     if (wlen <= 0 || wlen > XPRS_MAX_WIRE)
         return xapi_resp_error(req, "400 Bad Request", "length");
-    if (strncmp(w, "t:", 2) != 0)
+    if (!xprs_looks_like((const uint8_t *)w, wlen))
         return xapi_resp_error(req, "400 Bad Request", "must start with t:");
     xprs_t pk;
     if (!xprs_parse(w, wlen, &pk))

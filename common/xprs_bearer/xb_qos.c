@@ -34,21 +34,7 @@ static inline int32_t since(uint32_t now, uint32_t then)
 
 const char *xq_field(const char *w, int len, const char *key, int *vl)
 {
-    if (!w || !key) return NULL;
-    int kl = (int)strlen(key);
-    int i = 0;
-    while (i < len) {
-        int e = i;
-        while (e < len && w[e] != ' ') e++;
-        /* m: is the last field and the rest of the wire is its text. */
-        if (e - i >= 2 && w[i] == 'm' && w[i + 1] == ':') break;
-        if (e - i > kl && memcmp(w + i, key, (size_t)kl) == 0 && w[i + kl] == ':') {
-            if (vl) *vl = e - i - kl - 1;
-            return w + i + kl + 1;
-        }
-        i = e + 1;
-    }
-    return NULL;
+    return xprs_peek(w, len, key, vl);
 }
 
 static bool is(const char *v, int vl, const char *s)

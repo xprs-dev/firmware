@@ -3481,12 +3481,25 @@ void xprsindex_bench(xprsidx_t *st, uint32_t n)
                  (unsigned)(rem / 3600), (unsigned)((rem / 60) % 60),
                  (unsigned)(rem % 60));
         /* One warning in every fifty; the rest is the ordinary mix. */
-        int len = (i % 50 == 0)
-            ? snprintf(w, sizeof w, "t:warning f:X3B%04u pos:39.40,-8.20 "
-                                    "kind:fire sev:danger ts:%s", (unsigned)i, ts)
-            : snprintf(w, sizeof w, "t:observation f:X1B%04u link:ble peers:%u "
-                                    "ts:%s", (unsigned)i, (unsigned)(i % 30), ts);
-        if (xprsindex_add(st, w, len, -60, false, 0)) wrote++;
+        char from[16], peers[8];
+        bool warn = i % 50 == 0;
+        snprintf(from, sizeof from, "%s%04u", warn ? "X3B" : "X1B", (unsigned)i);
+        snprintf(peers, sizeof peers, "%u", (unsigned)(i % 30));
+        xprs_t p;
+        xprs_init(&p);
+        xprs_put(&p, "t", warn ? "warning" : "observation");
+        xprs_put(&p, "f", from);
+        if (warn) {
+            xprs_put(&p, "pos", "39.40,-8.20");
+            xprs_put(&p, "kind", "fire");
+            xprs_put(&p, "sev", "danger");
+        } else {
+            xprs_put(&p, "link", "ble");
+            xprs_put(&p, "peers", peers);
+        }
+        xprs_put(&p, "ts", ts);
+        int len = xprs_encode(&p, w, sizeof w);
+        if (len > 0 && xprsindex_add(st, w, len, -60, false, 0)) wrote++;
     }
     int64_t a1 = esp_timer_get_time();
     XI_LOGW("bench: wrote %u/%u records in %lld ms (%lld us each)",

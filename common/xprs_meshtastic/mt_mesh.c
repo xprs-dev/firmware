@@ -534,20 +534,27 @@ static void text_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
      * one callsign wherever it is: it travels when the sender allowed the
      * internet, and stays on the air when not. */
     bool consent = d->has_bitfield && (d->bitfield & MT_BITFIELD_OK_TO_MQTT);
-    const char *scope = (dst && consent) ? "" : " scope:regional";
+    const char *scope = (dst && consent) ? NULL : "regional";
     const char *rx = idmap_xid(m, d->reply_id);
-    char env[160];
-    int en;
+    char zmid[20];
+    snprintf(zmid, sizeof zmid, "%08x%08x", (unsigned)h->from, (unsigned)h->id);
+    xprs_t *p = &m->xb;
 
     if (d->emoji && d->reply_id) {
         if (!rx || !is_like(d->payload, d->payload_len)) return;
-        en = snprintf(env, sizeof env,
-                      "t:reaction f:%s%s%s%s%.*s%s r:%s zmid:%08x%08x via:%s add:like",
-                      from, dst ? " d:" : "", dst ? dst : "", tn ? " " : "",
-                      tn, ts, scope, rx,
-                      (unsigned)h->from, (unsigned)h->id, m->call);
-        if (en > 0 && en <= XPRS_MAX_WIRE) {
-            deliver(m, env, en, false);
+        xprs_init(p);
+        xprs_put(p, "t", "reaction");
+        xprs_put(p, "f", from);
+        xprs_put(p, "d", dst);
+        if (tn) xprs_put_fields(p, ts);
+        xprs_put(p, "scope", scope);
+        xprs_put(p, "r", rx);
+        xprs_put(p, "zmid", zmid);
+        xprs_put(p, "via", m->call);
+        xprs_put(p, "add", "like");
+        int en = xprs_encode(p, m->wire, XPRS_MAX_WIRE + 1);
+        if (en > 0) {
+            deliver(m, m->wire, en, false);
             m->st.text_in++;
         }
         return;
@@ -565,19 +572,28 @@ static void text_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
     m->text[n] = 0;
     if (!n) return;
 
-    char rpart[16] = "";
-    if (rx) snprintf(rpart, sizeof rpart, " r:%s", rx);
-    en = snprintf(env, sizeof env, "t:message f:%s%s%s%s%.*s%s%s zmid:%08x%08x",
-                  from, dst ? " d:" : "", dst ? dst : "", tn ? " " : "", tn, ts,
-                  scope, rpart,
-                  (unsigned)h->from, (unsigned)h->id);
-    if (en <= 0 || en >= (int)sizeof env) return;
-    char via[24];
-    int vn = snprintf(via, sizeof via, " via:%s", m->call);
+    /* Every part says the same fields; how long they are without the
+     * message decides whether it fits whole. */
+#define TEXT_HEAD() do { \
+        xprs_init(p); \
+        xprs_put(p, "t", "message"); \
+        xprs_put(p, "f", from); \
+        xprs_put(p, "d", dst); \
+        if (tn) xprs_put_fields(p, ts); \
+        xprs_put(p, "scope", scope); \
+        xprs_put(p, "r", rx); \
+        xprs_put(p, "zmid", zmid); \
+        xprs_put(p, "via", m->call); \
+    } while (0)
+    TEXT_HEAD();
+    int hl = xprs_encode(p, m->wire, (int)sizeof m->wire);
+    if (hl <= 0) return;
 
-    int whole = en + vn + 3 + n;
+    int whole = hl + 3 + n;
     if (whole <= XPRS_MAX_WIRE) {
-        int wl = snprintf(m->wire, sizeof m->wire, "%s%s m:%s", env, via, m->text);
+        xprs_put_n(p, "m", m->text, n);
+        int wl = xprs_encode(p, m->wire, XPRS_MAX_WIRE + 1);
+        if (wl <= 0) return;
         deliver(m, m->wire, wl, false);
         char xid[XPRS_ID_LEN];
         if (xprs_id_of(m->wire, wl, xid)) idmap_put(m, h->id, xid);
@@ -587,7 +603,7 @@ static void text_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
 
     /* Too long for one packet: split at spaces (XPRS.md 7.6), every field
      * repeated on every part. " n:1/9" is six bytes. */
-    int room = XPRS_MAX_WIRE - (en + 6 + vn + 3);
+    int room = XPRS_MAX_WIRE - (hl + 6 + 3);
     if (room < 16) return;
     int starts[9], lens[9], parts = 0, pos = 0;
     while (pos < n && parts < 9) {
@@ -604,10 +620,15 @@ static void text_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
         while (pos < n && m->text[pos] == ' ') pos++;
     }
     for (int i = 0; i < parts; i++) {
-        int wl = snprintf(m->wire, sizeof m->wire, "%s n:%d/%d%s m:%.*s", env,
-                          i + 1, parts, via, lens[i], m->text + starts[i]);
-        deliver(m, m->wire, wl, false);
+        char part[24];
+        snprintf(part, sizeof part, "%d/%d", i + 1, parts);
+        TEXT_HEAD();
+        xprs_put(p, "n", part);
+        xprs_put_n(p, "m", m->text + starts[i], lens[i]);
+        int wl = xprs_encode(p, m->wire, XPRS_MAX_WIRE + 1);
+        if (wl > 0) deliver(m, m->wire, wl, false);
     }
+#undef TEXT_HEAD
     m->st.text_in++;
 }
 
@@ -630,12 +651,19 @@ static void identity_in(mt_mesh_t *m, const mt_hdr_t *h, mt_node_t *nd,
     char from[12], ts[40];
     mt_call_of_node(h->from, from, sizeof from);
     int tn = stamp(m, ts, sizeof ts);
-    int wl = snprintf(m->wire, sizeof m->wire,
-                      "t:identity f:%s%s%.*s%s nick:%s zmid:%08x%08x via:%s",
-                      from, tn ? " " : "", tn, ts,
-                      " scope:regional", nick,
-                      (unsigned)h->from, (unsigned)h->id, m->call);
-    if (wl > 0 && wl <= XPRS_MAX_WIRE) {
+    char zmid[20];
+    snprintf(zmid, sizeof zmid, "%08x%08x", (unsigned)h->from, (unsigned)h->id);
+    xprs_t *p = &m->xb;
+    xprs_init(p);
+    xprs_put(p, "t", "identity");
+    xprs_put(p, "f", from);
+    if (tn) xprs_put_fields(p, ts);
+    xprs_put(p, "scope", "regional");
+    xprs_put(p, "nick", nick);
+    xprs_put(p, "zmid", zmid);
+    xprs_put(p, "via", m->call);
+    int wl = xprs_encode(p, m->wire, XPRS_MAX_WIRE + 1);
+    if (wl > 0) {
         deliver(m, m->wire, wl, false);
         nd->identity_ms = now ? now : 1;
     }
@@ -743,14 +771,20 @@ static const char *obs_type(const mt_node_t *nd)
     }
 }
 
-/* Append " [piece]" to the wire at [*n] when it still fits under [lim]. */
-static void obs_add(char *w, int *n, int lim, const char *piece, int pn)
+/* An observation being built: the packet, the bytes its pieces are kept
+ * in until the encode, and the length of the wire so far. */
+typedef struct { xprs_t *p; char *arena; int used, cap, n; } obs_b_t;
+
+/* Put [piece] (one "k:v" or several) into the observation when the wire
+ * still fits under [lim]. */
+static void obs_add(obs_b_t *b, int lim, const char *piece, int pn)
 {
-    if (pn <= 0 || *n + 1 + pn > lim) return;
-    w[(*n)++] = ' ';
-    memcpy(w + *n, piece, (size_t)pn);
-    *n += pn;
-    w[*n] = 0;
+    if (pn <= 0 || b->n + 1 + pn > lim || b->used + pn + 1 > b->cap) return;
+    char *at = b->arena + b->used;
+    memcpy(at, piece, (size_t)pn);
+    at[pn] = 0;
+    b->used += pn + 1;
+    if (xprs_put_fields(b->p, at)) b->n += 1 + pn;
 }
 
 /* One t:observation of [nd] out of every part of it still fresh, in the
@@ -760,17 +794,25 @@ static void obs_add(char *w, int *n, int lim, const char *piece, int pn)
 static bool obs_out(mt_mesh_t *m, const mt_hdr_t *h, mt_node_t *nd, uint32_t now)
 {
     mt_obs_t *o = &nd->obs;
-    char from[12], ts[40], tail[48], pc[56];
+    char from[12], ts[40], zmid[20], pc[56];
     mt_call_of_node(h->from, from, sizeof from);
     int tn = stamp(m, ts, sizeof ts);
-    int tl = snprintf(tail, sizeof tail, " zmid:%08x%08x via:%s",
-                      (unsigned)h->from, (unsigned)h->id, m->call);
+    snprintf(zmid, sizeof zmid, "%08x%08x", (unsigned)h->from, (unsigned)h->id);
+    /* " zmid:" + 16 + " via:" + the callsign close the packet. */
+    int tl = 6 + (int)strlen(zmid) + 5 + (int)strlen(m->call);
     const char *type = obs_type(nd);
     int lim = XPRS_MAX_WIRE - tl - (type ? 6 + (int)strlen(type) : 0);
     char *w = m->wire;
-    int n = snprintf(w, sizeof m->wire, "t:observation f:%s%s%.*s scope:regional",
-                     from, tn ? " " : "", tn, ts);
-    int head = n;
+    /* The pieces are kept in m->text, which only text_in uses. */
+    obs_b_t b = { &m->xb, m->text, 0, (int)sizeof m->text, 0 };
+    xprs_init(b.p);
+    xprs_put(b.p, "t", "observation");
+    xprs_put(b.p, "f", from);
+    if (tn) xprs_put_fields(b.p, ts);
+    xprs_put(b.p, "scope", "regional");
+    b.n = xprs_encode(b.p, w, (int)sizeof m->wire);
+    if (b.n <= 0) return false;
+    int head = b.n;
     bool pos = o->pos_ms && since(now, o->pos_ms) < (int32_t)MT_OBS_FRESH_MS;
     bool dev = o->dev_ms && since(now, o->dev_ms) < (int32_t)MT_OBS_FRESH_MS;
     bool env = o->env_ms && since(now, o->env_ms) < (int32_t)MT_OBS_FRESH_MS;
@@ -786,25 +828,25 @@ static bool obs_out(mt_mesh_t *m, const mt_hdr_t *h, mt_node_t *nd, uint32_t now
         k += put_dec(pc + k, (int)sizeof pc - k, round_div(o->lat_i, unit), d);
         pc[k++] = ',';
         k += put_dec(pc + k, (int)sizeof pc - k, round_div(o->lon_i, unit), d);
-        int before = n;
-        obs_add(w, &n, lim, pc, k);
-        said_pos = n != before;
+        int before = b.n;
+        obs_add(&b, lim, pc, k);
+        said_pos = b.n != before;
         if (said_pos && acc) {
             k = snprintf(pc, sizeof pc, "acc:");
             k += put_dist(pc + k, (int)sizeof pc - k, acc);
-            obs_add(w, &n, lim, pc, k);
+            obs_add(&b, lim, pc, k);
         }
     }
     if (pos && (o->pos_has & MT_POS_ALT))
-        obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "alt:%dm", o->alt_m));
+        obs_add(&b, lim, pc, snprintf(pc, sizeof pc, "alt:%dm", o->alt_m));
     if (pos && (o->pos_has & MT_POS_SPEED)) {
-        obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "spd:%ukm/h", o->spd_kmh));
+        obs_add(&b, lim, pc, snprintf(pc, sizeof pc, "spd:%ukm/h", o->spd_kmh));
         /* A course means something only while it moves. */
         if (o->spd_kmh && (o->pos_has & MT_POS_TRACK))
-            obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "dir:%udeg", o->dir_deg));
+            obs_add(&b, lim, pc, snprintf(pc, sizeof pc, "dir:%udeg", o->dir_deg));
     }
     if (dev && (o->dev_has & MT_DEV_BATT))
-        obs_add(w, &n, lim, pc, snprintf(pc, sizeof pc, "batt:%u%%", o->batt));
+        obs_add(&b, lim, pc, snprintf(pc, sizeof pc, "batt:%u%%", o->batt));
     if (env) {
         static const struct { uint8_t bit; const char *key, *unit; } k_env[] = {
             { MT_ENV_TEMP, "temp", "C" },   { MT_ENV_HUM, "hum", "%" },
@@ -827,18 +869,18 @@ static bool obs_out(mt_mesh_t *m, const mt_hdr_t *h, mt_node_t *nd, uint32_t now
             int k = snprintf(pc, sizeof pc, "%s:", k_env[i].key);
             k += put_dec(pc + k, (int)sizeof pc - k, v, dec);
             k += snprintf(pc + k, sizeof pc - (size_t)k, "%s", k_env[i].unit);
-            obs_add(w, &n, lim, pc, k);
+            obs_add(&b, lim, pc, k);
         }
     }
     if (dev) {
         if (o->dev_has & MT_DEV_VOLT) {
             int k = snprintf(pc, sizeof pc, "volt:");
             k += put_dec(pc + k, (int)sizeof pc - k, (o->volt_mv + 5) / 10, 2);
-            obs_add(w, &n, lim, pc, k + snprintf(pc + k, sizeof pc - (size_t)k, "V"));
+            obs_add(&b, lim, pc, k + snprintf(pc + k, sizeof pc - (size_t)k, "V"));
         }
         if (o->dev_has & MT_DEV_UPTIME) {
             int k = snprintf(pc, sizeof pc, "uptime:");
-            obs_add(w, &n, lim, pc, k + put_dur(pc + k, (int)sizeof pc - k, o->uptime_s));
+            obs_add(&b, lim, pc, k + put_dur(pc + k, (int)sizeof pc - k, o->uptime_s));
         }
         /* busy: and txtime: are readings of a bearer and need link:
          * (XPRS.md 15.6.1): the node's own LoRa. */
@@ -855,13 +897,15 @@ static bool obs_out(mt_mesh_t *m, const mt_hdr_t *h, mt_node_t *nd, uint32_t now
                 pc[k++] = '%';
             }
             pc[k] = 0;
-            obs_add(w, &n, lim, pc, k);
+            obs_add(&b, lim, pc, k);
         }
     }
-    if (n == head) return false;             /* nothing fresh to say */
-    if (type) n += snprintf(w + n, sizeof m->wire - (size_t)n, " type:%s", type);
-    n += snprintf(w + n, sizeof m->wire - (size_t)n, "%s", tail);
-    if (n <= 0 || n > XPRS_MAX_WIRE) return false;
+    if (b.n == head) return false;           /* nothing fresh to say */
+    xprs_put(b.p, "type", type);
+    xprs_put(b.p, "zmid", zmid);
+    xprs_put(b.p, "via", m->call);
+    int n = xprs_encode(b.p, w, XPRS_MAX_WIRE + 1);
+    if (n <= 0) return false;
     deliver(m, w, n, false);
     o->obs_ms = now ? now : 1;
     if (said_pos) { o->sent_lat = o->lat_i; o->sent_lon = o->lon_i; }
@@ -1023,15 +1067,19 @@ static void receipt_out(mt_mesh_t *m, const mt_pending_t *p, bool ok, int err)
 {
     char ts[40];
     int tn = stamp(m, ts, sizeof ts);
-    int wl;
-    if (ok)
-        wl = snprintf(m->wire, sizeof m->wire, "t:receipt f:%s d:%s%s%.*s r:%s s:ack",
-                      m->call, p->sender, tn ? " " : "", tn, ts, p->xid);
-    else
-        wl = snprintf(m->wire, sizeof m->wire,
-                      "t:receipt f:%s d:%s%s%.*s r:%s s:no m:Meshtastic said %d",
-                      m->call, p->sender, tn ? " " : "", tn, ts, p->xid, err);
-    if (wl > 0 && wl <= XPRS_MAX_WIRE) {
+    char why[32];
+    snprintf(why, sizeof why, "Meshtastic said %d", err);
+    xprs_t *b = &m->xb;
+    xprs_init(b);
+    xprs_put(b, "t", "receipt");
+    xprs_put(b, "f", m->call);
+    xprs_put(b, "d", p->sender);
+    if (tn) xprs_put_fields(b, ts);
+    xprs_put(b, "r", p->xid);
+    xprs_put(b, "s", ok ? "ack" : "no");
+    if (!ok) xprs_put(b, "m", why);
+    int wl = xprs_encode(b, m->wire, XPRS_MAX_WIRE + 1);
+    if (wl > 0) {
         deliver(m, m->wire, wl, true);
         m->st.receipts++;
     }
@@ -1617,11 +1665,17 @@ void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin)
         if (to != MT_BROADCAST && origin == MT_XPRS_OWN) {
             char ts[40];
             int tn = stamp(m, ts, sizeof ts);
-            int wl = snprintf(m->wire, sizeof m->wire,
-                              "t:receipt f:%s d:%s%s%.*s r:%s s:no m:sealed, "
-                              "Meshtastic cannot open it",
-                              m->call, sv->call, tn ? " " : "", tn, ts, xid);
-            if (wl > 0 && wl <= XPRS_MAX_WIRE) deliver(m, m->wire, wl, true);
+            xprs_t *b = &m->xb;
+            xprs_init(b);
+            xprs_put(b, "t", "receipt");
+            xprs_put(b, "f", m->call);
+            xprs_put(b, "d", sv->call);
+            if (tn) xprs_put_fields(b, ts);
+            xprs_put(b, "r", xid);
+            xprs_put(b, "s", "no");
+            xprs_put(b, "m", "sealed, Meshtastic cannot open it");
+            int wl = xprs_encode(b, m->wire, XPRS_MAX_WIRE + 1);
+            if (wl > 0) deliver(m, m->wire, wl, true);
         }
         return;
     }

@@ -201,7 +201,7 @@ void xq_reset(xq_t *q);
 /** Seconds since the epoch of a `YYYY-MM-DD_hh:mm:ss` value, 0 if not one. */
 uint32_t xq_ts_epoch(const char *v, int vl);
 
-/** The value of [key] on a wire, before m:; NULL when absent. */
+/** The value of [key] on a wire, without a parse (xprs_peek); NULL when absent. */
 const char *xq_field(const char *wire, int len, const char *key, int *vl);
 
 /** FNV-1a of a callsign's base (before '-'), upper case; 0 for none. */

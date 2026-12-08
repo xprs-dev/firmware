@@ -529,24 +529,34 @@ static void text_in(mc_mesh_t *m, const uint8_t from_pub[32], uint32_t hash,
     int tn = stamp(m, ts, sizeof ts);
     hex8(hash, zid);
 
-    char env[160];
-    int en = snprintf(env, sizeof env,
-                      "t:message f:%s%s%s%s%.*s scope:regional zmid:%s",
-                      from, dst ? " d:" : "", dst ? dst : "", tn ? " " : "",
-                      tn, ts, zid);
-    if (en <= 0 || en >= (int)sizeof env) return;
-    char via[24];
-    int vn = snprintf(via, sizeof via, " via:%s", m->call);
+    xprs_t *p = &m->xb;
+    /* Every part says the same fields; how long they are without the
+     * message decides whether it fits whole. */
+#define TEXT_HEAD() do { \
+        xprs_init(p); \
+        xprs_put(p, "t", "message"); \
+        xprs_put(p, "f", from); \
+        xprs_put(p, "d", dst); \
+        if (tn) xprs_put_fields(p, ts); \
+        xprs_put(p, "scope", "regional"); \
+        xprs_put(p, "zmid", zid); \
+        xprs_put(p, "via", m->call); \
+    } while (0)
+    TEXT_HEAD();
+    int hl = xprs_encode(p, m->wire, (int)sizeof m->wire);
+    if (hl <= 0) return;
 
-    if (en + vn + 3 + n <= XPRS_MAX_WIRE) {
-        int wl = snprintf(m->wire, sizeof m->wire, "%s%s m:%s", env, via, m->text);
+    if (hl + 3 + n <= XPRS_MAX_WIRE) {
+        xprs_put_n(p, "m", m->text, n);
+        int wl = xprs_encode(p, m->wire, XPRS_MAX_WIRE + 1);
+        if (wl <= 0) return;
         deliver(m, m->wire, wl, false);
         m->st.text_in++;
         return;
     }
     /* Too long for one packet: split at spaces (XPRS.md 7.6), every field
      * repeated on every part. " n:1/9" is six bytes. */
-    int room = XPRS_MAX_WIRE - (en + 6 + vn + 3);
+    int room = XPRS_MAX_WIRE - (hl + 6 + 3);
     if (room < 16) return;
     int starts[9], lens[9], parts = 0, pos = 0;
     while (pos < n && parts < 9) {
@@ -563,10 +573,15 @@ static void text_in(mc_mesh_t *m, const uint8_t from_pub[32], uint32_t hash,
         while (pos < n && m->text[pos] == ' ') pos++;
     }
     for (int i = 0; i < parts; i++) {
-        int wl = snprintf(m->wire, sizeof m->wire, "%s n:%d/%d%s m:%.*s", env,
-                          i + 1, parts, via, lens[i], m->text + starts[i]);
-        deliver(m, m->wire, wl, false);
+        char part[24];
+        snprintf(part, sizeof part, "%d/%d", i + 1, parts);
+        TEXT_HEAD();
+        xprs_put(p, "n", part);
+        xprs_put_n(p, "m", m->text + starts[i], lens[i]);
+        int wl = xprs_encode(p, m->wire, XPRS_MAX_WIRE + 1);
+        if (wl > 0) deliver(m, m->wire, wl, false);
     }
+#undef TEXT_HEAD
     m->st.text_in++;
 }
 
@@ -593,10 +608,17 @@ static void identity_in(mc_mesh_t *m, mc_node_t *nd, uint32_t hash)
     mc_call_of_pub(nd->pub, from);
     int tn = stamp(m, ts, sizeof ts);
     hex8(hash, zid);
-    int wl = snprintf(m->wire, sizeof m->wire,
-                      "t:identity f:%s%s%.*s scope:regional nick:%s zmid:%s via:%s",
-                      from, tn ? " " : "", tn, ts, nick, zid, m->call);
-    if (wl > 0 && wl <= XPRS_MAX_WIRE) {
+    xprs_t *p = &m->xb;
+    xprs_init(p);
+    xprs_put(p, "t", "identity");
+    xprs_put(p, "f", from);
+    if (tn) xprs_put_fields(p, ts);
+    xprs_put(p, "scope", "regional");
+    xprs_put(p, "nick", nick);
+    xprs_put(p, "zmid", zid);
+    xprs_put(p, "via", m->call);
+    int wl = xprs_encode(p, m->wire, XPRS_MAX_WIRE + 1);
+    if (wl > 0) {
         deliver(m, m->wire, wl, false);
         nd->identity_ms = now ? now : 1;
     }
@@ -608,17 +630,17 @@ static void receipt_out(mc_mesh_t *m, const mc_pending_t *p, bool ok)
 {
     char ts[40];
     int tn = stamp(m, ts, sizeof ts);
-    int wl;
-    if (ok)
-        wl = snprintf(m->wire, sizeof m->wire,
-                      "t:receipt f:%s d:%s%s%.*s r:%s s:ack",
-                      m->call, p->sender, tn ? " " : "", tn, ts, p->xid);
-    else
-        wl = snprintf(m->wire, sizeof m->wire,
-                      "t:receipt f:%s d:%s%s%.*s r:%s s:no m:%s",
-                      m->call, p->sender, tn ? " " : "", tn, ts, p->xid,
-                      "MeshCore never acknowledged it");
-    if (wl > 0 && wl <= XPRS_MAX_WIRE) {
+    xprs_t *b = &m->xb;
+    xprs_init(b);
+    xprs_put(b, "t", "receipt");
+    xprs_put(b, "f", m->call);
+    xprs_put(b, "d", p->sender);
+    if (tn) xprs_put_fields(b, ts);
+    xprs_put(b, "r", p->xid);
+    xprs_put(b, "s", ok ? "ack" : "no");
+    if (!ok) xprs_put(b, "m", "MeshCore never acknowledged it");
+    int wl = xprs_encode(b, m->wire, XPRS_MAX_WIRE + 1);
+    if (wl > 0) {
         deliver(m, m->wire, wl, true);
         m->st.receipts++;
     }
@@ -1085,11 +1107,17 @@ void mc_mesh_on_xprs(mc_mesh_t *m, const char *wire, int len, int origin)
         if (direct && origin == MC_XPRS_OWN) {
             char ts[40];
             int tn = stamp(m, ts, sizeof ts);
-            int wl = snprintf(m->wire, sizeof m->wire,
-                              "t:receipt f:%s d:%s%s%.*s r:%s s:no m:sealed, "
-                              "MeshCore cannot open it",
-                              m->call, sv->call, tn ? " " : "", tn, ts, xid);
-            if (wl > 0 && wl <= XPRS_MAX_WIRE) deliver(m, m->wire, wl, true);
+            xprs_t *b = &m->xb;
+            xprs_init(b);
+            xprs_put(b, "t", "receipt");
+            xprs_put(b, "f", m->call);
+            xprs_put(b, "d", sv->call);
+            if (tn) xprs_put_fields(b, ts);
+            xprs_put(b, "r", xid);
+            xprs_put(b, "s", "no");
+            xprs_put(b, "m", "sealed, MeshCore cannot open it");
+            int wl = xprs_encode(b, m->wire, XPRS_MAX_WIRE + 1);
+            if (wl > 0) deliver(m, m->wire, wl, true);
         }
         return;
     }

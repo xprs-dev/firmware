@@ -26,8 +26,17 @@ int xprsid_sign(char *wire, int len, int cap, const uint8_t priv[32])
     if (!wire || !priv || len <= 0) return len;
     if (len + 5 + XPRSSIG_B85_LEN >= cap) return len;   /* §9.1.1: no room */
 
+    /* The codec reads the packet, says what a signature covers (9.1: all of
+     * it but sig: and via:) and writes it back with the signature in its
+     * place (section 4: after the message, before via:). */
+    xprs_t p;
+    if (!xprs_parse(wire, len, &p) || xprs_get(&p, "sig", NULL)) return len;
+    char buf[XPRS_MAX_WIRE + 1];
+    int tl = xprs_signed_text(&p, buf, (int)sizeof buf);
+    if (tl <= 0) return len;
+
     uint8_t digest[32];
-    xid_sha256((const uint8_t *)wire, (size_t)len, digest);
+    xid_sha256((const uint8_t *)buf, (size_t)tl, digest);
 
     uint8_t sig[XPRSSIG_LEN];
     if (!xprssig_sign(digest, priv, sig)) return len;
@@ -36,23 +45,13 @@ int xprsid_sign(char *wire, int len, int cap, const uint8_t priv[32])
     if (xprssig_b85_encode(sig, sizeof sig, b85, sizeof b85) != XPRSSIG_B85_LEN) {
         return len;
     }
-
-    /* Section 4: the signature follows the message; only via: (unsigned,
-     * appended by relays) may come after it. */
-    char *v = NULL;
-    for (char *q = strstr(wire, " via:"); q; q = strstr(q + 1, " via:")) v = q;
-    if (v && !strchr(v + 1, ' ')) {
-        int head = (int)(v - wire);
-        char tail[XPRS_MAX_WIRE + 1];
-        int taillen = len - head;
-        if (taillen < 0 || taillen > (int)sizeof tail - 1) return len;
-        memcpy(tail, v, (size_t)taillen);
-        tail[taillen] = 0;
-        int n = snprintf(wire + head, (size_t)(cap - head), " sig:%s%s", b85, tail);
-        return (n > 0) ? head + n : len;
-    }
-    int n = snprintf(wire + len, (size_t)(cap - len), " sig:%s", b85);
-    return (n > 0) ? len + n : len;
+    b85[XPRSSIG_B85_LEN] = 0;
+    if (!xprs_put(&p, "sig", b85)) return len;
+    /* Into the scratch first: the fields still point into [wire]. */
+    int n = xprs_encode(&p, buf, (int)sizeof buf);
+    if (n <= 0 || n >= cap) return len;
+    memcpy(wire, buf, (size_t)n + 1);
+    return n;
 }
 
 /* XPRS.md 6.1.3: the NOSTR event kind a packet signature is over. */

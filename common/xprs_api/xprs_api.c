@@ -288,12 +288,8 @@ static bool hist_emit(const xprsidx_rec_t *rec, void *arg)
         /* `scope:local` in the header, found without a parse: this runs
          * inside the index's query on the httpd task, where a packet
          * struct on the stack is what overflowed it. */
-        bool scope_local = false;
-        if (!c->keep_local) {
-            const char *m = strstr(rec->wire, " m:");
-            const char *sc = strstr(rec->wire, " scope:local");
-            scope_local = sc && (!m || sc < m) && (sc[12] == ' ' || sc[12] == 0);
-        }
+        bool scope_local = !c->keep_local &&
+            xprs_scope_reach_wire(rec->wire, rec->len) == XPRS_REACH_LOCAL;
         if (xwc_hide_row(c->group, rec->id, rec->from, xprsidx_type_name(rec->type),
                          scope_local, c->local || c->keep_local))
             return true;
@@ -301,9 +297,7 @@ static bool hist_emit(const xprsidx_rec_t *rec, void *arg)
          * its reach: a message to nobody, not said in the Local room. */
         if (!rec->to[0] && xwc_public_removed(rec->id) &&
             strcmp(xprsidx_type_name(rec->type), "message") == 0) {
-            const char *m = strstr(rec->wire, " m:");
-            const char *sc = strstr(rec->wire, " scope:local");
-            if (!(sc && (!m || sc < m) && (sc[12] == ' ' || sc[12] == 0))) return true;
+            if (xprs_scope_reach_wire(rec->wire, rec->len) != XPRS_REACH_LOCAL) return true;
         }
     }
     /* A request to join (XPRS.md 10.3): a post by somebody who was no

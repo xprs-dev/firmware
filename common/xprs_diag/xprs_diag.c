@@ -460,39 +460,55 @@ static uint32_t ts_epoch(const char *s)
     return (uint32_t)(days * 86400L + h * 3600 + m * 60 + sec);
 }
 
+/* The head every result here starts with, into [p]: [ts] and [cs] are the
+ * caller's (the fields point into them). */
+static void result_head(xprs_t *p, const char *to, const char *id, int code,
+                        char ts[24], char cs[12])
+{
+    ts_now(ts, 24);
+    snprintf(cs, 12, "%d", code);
+    xprs_init(p);
+    xprs_put(p, "t", "result");
+    xprs_put(p, "f", s_cfg.callsign);
+    xprs_put(p, "d", to);
+    xprs_put(p, "ts", ts);
+    xprs_put(p, "r", id);
+    xprs_put(p, "code", cs);
+    xprs_put(p, "relay", xauth_back(id));   /* back the way it came (11.4) */
+}
+
 /* One signed result on the asker's bearer. [fields] are extra key:value
- * pairs (no leading space); [m] goes last because the signer splices sig:
- * before it. Whatever does not fit 248 bytes is cut from the tail of m:. */
+ * pairs; [m] goes last. Whatever does not fit 248 bytes with the signature
+ * is cut: whole fields from the tail of [fields], then the tail of m:. */
 static void air_result(const char *to, const char *bearer, const char *id,
                        int code, const char *fields, const char *m)
 {
     if (!s_cfg.sign || !s_cfg.air || !to || !to[0] || !id || !id[0]) return;
-    char w[XPRS_MAX_WIRE + 1], ts[24];
-    ts_now(ts, sizeof ts);
-    int n = snprintf(w, sizeof w, "t:result f:%s d:%s%s%s r:%s code:%d%s",
-                     s_cfg.callsign, to, ts[0] ? " ts:" : "", ts[0] ? ts : "",
-                     id, code, xauth_back(id));   /* back the way it came (11.4) */
-    if (n <= 0 || n >= (int)sizeof w) return;
-    if (fields && fields[0]) {
-        /* Room for the signature is reserved first. What does not fit is
-         * cut at a field boundary and said out loud -- a diagnostic that
-         * silently drops its own contents is worse than none. */
-        int room = XD_WIRE_CAP - XD_SIG_BYTES - n - 1;
-        int fl = (int)strlen(fields);
-        if (fl > room) {
-            while (room > 0 && fields[room] != ' ') room--;
-            ESP_LOGW(TAG, "result %s trimmed to %d of %d bytes of fields",
-                     id, room, fl);
-            fl = room;
-        }
-        if (fl > 0) n += snprintf(w + n, sizeof w - n, " %.*s", fl, fields);
+    char w[XPRS_MAX_WIRE + 1], ts[24], cs[12];
+    xprs_t p;
+    result_head(&p, to, id, code, ts, cs);
+    int head = p.n;
+    xprs_put_fields(&p, fields);
+    int all = p.n;
+    int n = xprs_encode(&p, w, sizeof w);
+    /* Room for the signature is reserved first. What does not fit is cut
+     * at a field boundary and said out loud -- a diagnostic that silently
+     * drops its own contents is worse than none. */
+    while (p.n > head && (n < 0 || n > XD_WIRE_CAP - XD_SIG_BYTES)) {
+        p.n--;
+        n = xprs_encode(&p, w, sizeof w);
     }
+    if (p.n < all)
+        ESP_LOGW(TAG, "result %s trimmed to %d of %d fields", id, p.n - head, all - head);
+    if (n <= 0) return;
     if (m && m[0]) {
         int room = XD_WIRE_CAP - XD_SIG_BYTES - n - 3;
         if (room > 0) {
             int ml = (int)strlen(m);
             if (ml > room) ml = room;
-            n += snprintf(w + n, sizeof w - n, " m:%.*s", ml, m);
+            xprs_put_n(&p, "m", m, ml);
+            n = xprs_encode(&p, w, sizeof w);
+            if (n <= 0) return;
         }
     }
     n = s_cfg.sign(w, n, sizeof w);
@@ -981,11 +997,11 @@ static uint32_t s_restart_due;     /* 0, or when to call cfg.restart */
  * frame cap less the signature, the head air_result writes, " zd:". */
 static int zroom(const char *to, const char *id)
 {
-    char ts[24];
-    ts_now(ts, sizeof ts);
-    int head = snprintf(NULL, 0, "t:result f:%s d:%s%s%s r:%s code:%d%s",
-                        s_cfg.callsign, to, ts[0] ? " ts:" : "", ts[0] ? ts : "",
-                        id, 206, xauth_back(id));
+    char w[XPRS_MAX_WIRE + 1], ts[24], cs[12];
+    xprs_t p;
+    result_head(&p, to, id, 206, ts, cs);
+    int head = xprs_encode(&p, w, sizeof w);
+    if (head < 0) return 0;
     return XD_WIRE_CAP - XD_SIG_BYTES - head - 4;
 }
 

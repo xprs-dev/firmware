@@ -745,37 +745,45 @@ int xwc_load(void)
     return n;
 }
 
-/* Sign [body] as [signer] (the station or a room) about [group], take it in,
- * and hand it to [out]. Returns the wire length or 0. */
+/* Sign the act [key]:[val] (with role:mod when [mod]) as [signer] (the
+ * station or a room) about [group], take it in, and hand it to [out].
+ * Returns the wire length or 0. */
 static int signed_act(const char *signer, const uint8_t *priv, const char *group,
-                      const char *body, char *out, int cap)
+                      const char *key, const char *val, bool mod, char *out, int cap)
 {
     char ts[20];
     ts_format(now_s(), ts);
-    int n = snprintf(out, (size_t)cap, "t:moderate f:%s d:%s ts:%s %s", signer, group, ts, body);
-    if (n <= 0 || n >= cap) return 0;
-    n = xprsid_sign(out, n, cap, priv);
     xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "moderate");
+    xprs_put(&p, "f", signer);
+    xprs_put(&p, "d", group);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, key, val);
+    if (mod) xprs_put(&p, "role", "mod");
+    int n = xprs_encode(&p, out, cap);
+    if (n <= 0) return 0;
+    n = xprsid_sign(out, n, cap, priv);
     if (!xprs_parse(out, n, &p) || !xprs_get(&p, "sig", NULL)) return 0;
     if (!acts_take(&p, out, n, true)) return 0;
     return n;
 }
 
-static bool station_act(const char *body)
+static bool station_act(const char *key, const char *val, bool mod)
 {
     char w[XPRS_MAX_WIRE + 1];
     if (!s_priv) return false;
-    int n = signed_act(s_station, s_priv, s_station, body, w, sizeof w);
+    int n = signed_act(s_station, s_priv, s_station, key, val, mod, w, sizeof w);
     if (!n) return false;
     if (s_cb.air) s_cb.air(w, n);
     return true;
 }
 
-static bool room_act(room_t *r, const char *body)
+static bool room_act(room_t *r, const char *key, const char *val, bool mod)
 {
     char w[XPRS_MAX_WIRE + 1];
     if (!r->have_key) return false;
-    int n = signed_act(r->call, r->priv, r->call, body, w, sizeof w);
+    int n = signed_act(r->call, r->priv, r->call, key, val, mod, w, sizeof w);
     if (!n) return false;
     if (s_cb.file) s_cb.file(w, n);
     return true;
@@ -786,8 +794,14 @@ int xwc_station_session(const char *m, char *out, size_t cap)
     if (!s_priv || !s_station[0] || !m || cap < 64) return 0;
     char ts[20];
     ts_format(now_s(), ts);
-    int n = snprintf(out, cap, "t:session f:%s ts:%s m:%s", s_station, ts, m);
-    if (n <= 0 || (size_t)n >= cap) return 0;
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "session");
+    xprs_put(&p, "f", s_station);
+    xprs_put(&p, "ts", ts);
+    xprs_put(&p, "m", m);
+    int n = xprs_encode(&p, out, (int)cap);
+    if (n <= 0) return 0;
     int sn = xprsid_sign(out, n, (int)cap, s_priv);
     /* Unsigned is no proof at all: refuse it rather than send one. */
     return sn > n ? sn : 0;
@@ -1160,9 +1174,7 @@ int xwc_admin_post(const char *body, bool local, char *buf, size_t cap)
         /* The administrator moderates too: offered, and accepted by their
          * own signature in the page (10.3.1). */
         if (s_priv && role_in(s_station, call) != R_MOD) {
-            char b[40];
-            snprintf(b, sizeof b, "grant:%s role:mod", call);
-            station_act(b);
+            station_act("grant", call, true);
         }
         jb_t j; jb_init(&j, buf, cap);
         return admin_state(&j, token, local);
@@ -1223,9 +1235,7 @@ int xwc_admin_post(const char *body, bool local, char *buf, size_t cap)
         base_call(v, who);
         if (!call_ok(who)) return refuse(buf, cap, 400, "a callsign, please");
         if (strcmp(who, s_station) == 0) return refuse(buf, cap, 400, "not the station itself");
-        char b[40];
-        snprintf(b, sizeof b, action[0] == 'a' ? "grant:%s role:mod" : "grant:%s", who);
-        if (!station_act(b)) return refuse(buf, cap, 409, "this station cannot sign");
+        if (!station_act("grant", who, action[0] == 'a')) return refuse(buf, cap, 409, "this station cannot sign");
         jb_t j; jb_init(&j, buf, cap);
         return admin_state(&j, token, local);
     }
@@ -1366,9 +1376,7 @@ int xwc_rooms_post(const char *body, char *buf, size_t cap)
         if (!rooms_save()) { s_nrooms--; return refuse(buf, cap, 500, "could not keep the room"); }
         const char *admin = xwc_admin_call();
         if (admin) {
-            char b[40];
-            snprintf(b, sizeof b, "grant:%s role:mod", admin);
-            room_act(r, b);
+            room_act(r, "grant", admin, true);
         }
         jb_t j; jb_init(&j, buf, cap);
         return rooms_list(&j, token, r->call);
@@ -1393,9 +1401,7 @@ int xwc_rooms_post(const char *body, char *buf, size_t cap)
         if (jget(body, "state", st, sizeof st) &&
             (strcmp(st, "closed") == 0 || strcmp(st, "open") == 0) &&
             (roster(r->call)->closed_since != 0) != (st[0] == 'c')) {
-            char b[16];
-            snprintf(b, sizeof b, "state:%s", st);
-            if (!room_act(r, b)) return refuse(buf, cap, 409, "this station does not hold that room");
+            if (!room_act(r, "state", st, false)) return refuse(buf, cap, 409, "this station does not hold that room");
         }
         rooms_save();
         jb_t j; jb_init(&j, buf, cap);
@@ -1414,10 +1420,8 @@ int xwc_rooms_post(const char *body, char *buf, size_t cap)
         if (!jget(body, "member", m, sizeof m)) return refuse(buf, cap, 400, "a callsign, please");
         base_call(m, who);
         if (!call_ok(who) || strcmp(who, r->call) == 0) return refuse(buf, cap, 400, "a callsign, please");
-        char b[40];
-        snprintf(b, sizeof b, action[0] == 'a' && action[1] == 'd' ? "grant:%s"
-                              : action[0] == 'a' ? "grant:%s role:mod" : "revoke:%s", who);
-        if (!room_act(r, b)) return refuse(buf, cap, 409, "this station does not hold that room");
+        bool give = action[0] == 'a';
+        if (!room_act(r, give ? "grant" : "revoke", who, give && action[1] != 'd')) return refuse(buf, cap, 409, "this station does not hold that room");
         jb_t j; jb_init(&j, buf, cap);
         return rooms_list(&j, token, r->call);
     }
@@ -1747,7 +1751,7 @@ static bool pm_take(const xprs_t *p, const char id[XWC_ID_LEN])
 bool xwc_public_heard(const char *wire, int len)
 {
     /* Before any parse: this is called for every packet the station hears. */
-    if (len < 12 || strncmp(wire, "t:moderate ", 11) != 0) return false;
+    if (!xprs_is_type(wire, len, "moderate")) return false;
     xprs_t p;
     char id[XWC_ID_LEN];
     if (!xprs_parse(wire, len, &p) || !pm_shaped(&p, id)) return false;

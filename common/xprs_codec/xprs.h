@@ -73,8 +73,25 @@ bool xprs_looks_like(const uint8_t *wire, int len);
  * alive as long as [out] is used. */
 bool xprs_parse(const char *wire, int len, xprs_t *out);
 
+/* Is [wire] a packet of type [type]? The cheap test a receive path makes
+ * on every packet it hears before deciding to parse it. */
+bool xprs_is_type(const char *wire, int len, const char *type);
+
+/* The first value of [key] straight off a wire, without a parse (no
+ * xprs_t on the stack): for the receive paths that look at one field of
+ * every packet heard. Finds every field but m: (parse for that), sig: and
+ * via: where xprs_parse finds them. Copied NUL-terminated (truncated to
+ * cap-1; cap 0 only answers whether it is there); false when absent. */
+bool xprs_peek_str(const char *wire, int len, const char *key, char *out, int cap);
+/* The same, zero-copy: the value in [wire] and its length, or NULL. */
+const char *xprs_peek(const char *wire, int len, const char *key, int *vlen);
+
 /* First value for [key], or NULL. Sets *vlen when non-NULL is returned. */
 const char *xprs_get(const xprs_t *p, const char *key, int *vlen);
+
+/* The index in p->f of the first [key] at or after [from], or -1. A builder
+ * that has to shed fields to fit sets p->n to it. */
+int xprs_index_of(const xprs_t *p, const char *key, int from);
 
 /* First value for [key] copied out NUL-terminated (truncates to cap-1).
  * Returns false when the key is absent (out[0] is then 0). */
@@ -84,8 +101,43 @@ bool xprs_get_str(const xprs_t *p, const char *key, char *out, int cap);
  * `t`. Copied NUL-terminated into [out]. */
 void xprs_type(const xprs_t *p, char *out, int cap);
 
-/* Rebuild the wire text: fields joined "k:v" with single spaces. Returns the
- * length written, or -1 when it does not fit [cap] (needs len+1 for the NUL). */
+/* ---- building a packet ----------------------------------------------------
+ * The one way a packet is made in C (nothing else glues "k:v" text):
+ *
+ *   xprs_t p;
+ *   xprs_init(&p);
+ *   xprs_put(&p, "t", "command");
+ *   xprs_put(&p, "f", call);
+ *   xprs_put(&p, "m", text);
+ *   int n = xprs_encode(&p, wire, sizeof wire);
+ *
+ * Like a parse, the fields point into the caller's strings, which must stay
+ * alive until the encode. A NULL or empty value is skipped (nothing is put,
+ * true is returned). A key that is not a valid key (section 4), a value other
+ * than m:'s that holds a space, or a packet already holding XPRS_MAX_FIELDS
+ * fields is refused: false, and the packet is spoilt so that xprs_encode
+ * returns -1 for it -- a caller that ignores the result cannot air a packet
+ * that silently lacks a field. Format numbers into small local buffers
+ * first. */
+void xprs_init(xprs_t *p);
+bool xprs_put(xprs_t *p, const char *key, const char *val);
+/* The same with a value of [vlen] bytes, not NUL-terminated. */
+bool xprs_put_n(xprs_t *p, const char *key, const char *val, int vlen);
+
+/* Put every `k:v` of [text], fields separated by single spaces as a packet
+ * writes them ("ts:2026-12-08_10:00:00 peers:3"; a spare space is no
+ * matter), in their order, pointing into [text]. An `m:` token takes the rest of [text]. For the pieces a
+ * station composes once and puts in more than one packet (a time field, the
+ * state a result reports); empty text and empty values put nothing. A token that is not a
+ * field is refused like a bad put: false, and the packet does not encode. */
+bool xprs_put_fields(xprs_t *p, const char *text);
+
+/* The wire text: `t:` and every other field in the order they were put (or
+ * parsed), then m:, then sig:, then via: (section 4), joined "k:v" with
+ * single spaces. Returns the length written, or -1 when it does not fit
+ * [cap] (needs len+1 for the NUL), when a value other than m: holds a space
+ * (the same refusal as the core's XprsPacket.of), or when a put was
+ * refused. */
 int xprs_encode(const xprs_t *p, char *out, int cap);
 
 /* The six-character identifier (docs/XPRS.md section 5): first 6 hex chars of

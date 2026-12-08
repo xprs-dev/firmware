@@ -4,5 +4,5 @@
 idf_component_register(
     SRCS "xcarry.c"
     INCLUDE_DIRS "."
-    REQUIRES xprs_blob xprs_sig
+    REQUIRES xprs_blob xprs_sig xprs_codec
 )

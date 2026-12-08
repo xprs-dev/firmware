@@ -280,6 +280,91 @@ int main(void)
     CHECK(p.n == 3, "skips must leave t,f,m only (got %d)", p.n);
     CHECK(!xprs_parse("x:message f:A m:y", 17, &p), "no t: must not parse");
 
+    CHECK(xprs_is_type("t:moderate f:A", 14, "moderate") && xprs_is_type("t:info", 6, "info") &&
+          !xprs_is_type("t:moderated f:A", 15, "moderate") && !xprs_is_type("x:info", 6, "info"),
+          "xprs_is_type");
+
+    {
+        char pv[16];
+        const char *pw = "t:command f:X1A d:X3SQS6 cmd:ping m:d:X9 sig:abc";
+        int pl = (int)strlen(pw);
+        CHECK(xprs_peek_str(pw, pl, "d", pv, sizeof pv) && strcmp(pv, "X3SQS6") == 0, "peek d: '%s'", pv);
+        CHECK(xprs_peek_str(pw, pl, "cmd", pv, sizeof pv) && strcmp(pv, "ping") == 0, "peek cmd");
+        CHECK(!xprs_peek_str(pw, pl, "m", pv, sizeof pv) && !xprs_peek_str(pw, pl, "sig", pv, sizeof pv),
+              "peek: no m:, and sig:abc is too short to be a signature");
+        char sw[XPRS_MAX_WIRE + 1], sv[80];
+        const char *sigv = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567";
+        snprintf(sw, sizeof sw, "t:identity f:X1A k:npub1x m:hi sig:%s via:X3B,X3C", sigv);
+        int sl = (int)strlen(sw);
+        CHECK(xprs_peek_str(sw, sl, "sig", sv, sizeof sv) && strcmp(sv, sigv) == 0, "peek sig after m:");
+        CHECK(xprs_peek_str(sw, sl, "via", sv, sizeof sv) && strcmp(sv, "X3B,X3C") == 0, "peek via after m:");
+        snprintf(sw, sizeof sw, "t:identity f:X1A k:npub1x sig:%s", sigv);
+        CHECK(xprs_peek_str(sw, (int)strlen(sw), "sig", NULL, 0), "peek sig, no m:");
+        CHECK(!xprs_peek_str(pw, pl, "c", pv, sizeof pv), "peek matches whole keys");
+    }
+
+    /* 5b. The builder: the one way C makes a packet. */
+    {
+        char b[XPRS_MAX_WIRE + 1];
+        const char *sigv = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567";
+        xprs_t q, r;
+        xprs_init(&q);
+        CHECK(xprs_put(&q, "t", "message") && xprs_put(&q, "f", "X1QZ3N"), "put t, f");
+        CHECK(xprs_put(&q, "via", "X3AAAA"), "put via");
+        CHECK(xprs_put(&q, "sig", sigv), "put sig");
+        CHECK(xprs_put(&q, "m", "meet me: at six"), "put m (spaces allowed)");
+        CHECK(xprs_put(&q, "d", "X1RD89"), "put d");
+        CHECK(xprs_put(&q, "q", "") && xprs_put(&q, "urg", NULL), "empty and NULL are skipped");
+        CHECK(xprs_put_n(&q, "ts", "2026-12-08_10:00:00xyz", 19), "put_n");
+        int n = xprs_encode(&q, b, sizeof b);
+        char want[XPRS_MAX_WIRE + 1];
+        snprintf(want, sizeof want, "t:message f:X1QZ3N d:X1RD89 ts:2026-12-08_10:00:00 "
+                 "m:meet me: at six sig:%s via:X3AAAA", sigv);
+        CHECK(n == (int)strlen(want) && strcmp(b, want) == 0,
+              "put order, then m:, sig:, via:\n  got  %s\n  want %s", b, want);
+        CHECK(xprs_parse(b, n, &r) && r.n == 7, "the built wire parses back (%d fields)", r.n);
+        char v[64];
+        CHECK(xprs_get_str(&r, "m", v, sizeof v) && strcmp(v, "meet me: at six") == 0, "m round trip");
+        CHECK(xprs_get_str(&r, "ts", v, sizeof v) && strcmp(v, "2026-12-08_10:00:00") == 0, "ts round trip");
+        CHECK(!xprs_get(&r, "q", NULL) && !xprs_get(&r, "urg", NULL), "skipped fields stay out");
+        char i1[XPRS_ID_LEN], i2[XPRS_ID_LEN];
+        xprs_id(&q, i1); xprs_id(&r, i2);
+        CHECK(strcmp(i1, i2) == 0, "built and parsed: one identifier");
+
+        xprs_init(&q);
+        xprs_put(&q, "t", "message");
+        CHECK(!xprs_put(&q, "nick", "two words"), "a space outside m: is refused");
+        xprs_put(&q, "m", "x");
+        CHECK(xprs_encode(&q, b, sizeof b) == -1, "and the packet does not encode");
+        xprs_init(&q);
+        xprs_put(&q, "t", "message");
+        CHECK(!xprs_put(&q, "Bad", "x") && xprs_encode(&q, b, sizeof b) == -1, "a bad key is refused");
+        xprs_init(&q);
+        xprs_put(&q, "t", "message");
+        bool all = true;
+        for (int i = 1; i < XPRS_MAX_FIELDS; i++) all = all && xprs_put(&q, "a", "1");
+        CHECK(all && !xprs_put(&q, "a", "1") && xprs_encode(&q, b, sizeof b) == -1,
+              "one field too many is refused");
+        xprs_init(&q);
+        xprs_put(&q, "t", "result");
+        CHECK(xprs_put_fields(&q, " ts:2026-12-08_10:00:00 wifi:up  ap:off"), "put_fields");
+        xprs_put(&q, "code", "200");
+        CHECK(xprs_put_fields(&q, "m:all is well"), "put_fields m:");
+        CHECK(xprs_encode(&q, b, sizeof b) > 0 &&
+              strcmp(b, "t:result ts:2026-12-08_10:00:00 wifi:up ap:off code:200 m:all is well") == 0,
+              "put_fields: %s", b);
+        xprs_init(&q);
+        xprs_put(&q, "t", "result");
+        CHECK(!xprs_put_fields(&q, "wifi:up junk") && xprs_encode(&q, b, sizeof b) == -1,
+              "a token that is no field is refused");
+
+        xprs_init(&q);
+        xprs_put(&q, "t", "message");
+        xprs_put(&q, "m", "hello");
+        CHECK(xprs_encode(&q, b, 8) == -1, "too small a buffer");
+        CHECK(xprs_encode(&q, b, sizeof b) == 17 && strcmp(b, "t:message m:hello") == 0, "fits: %s", b);
+    }
+
     /* 6. Where a station is: the core's worked values
      *    (core/test/xprs_shared_position_test.dart). */
     {

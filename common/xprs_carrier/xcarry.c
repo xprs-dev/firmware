@@ -2,6 +2,7 @@
 
 #include "xcarry.h"
 #include "xprssig.h"
+#include "xprs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,8 +145,31 @@ static int zfw_wire(xcarry_t *c, uint32_t i, char *out, int cap)
     int bl = xprssig_b85_encode(buf, (size_t)padded, b85, sizeof b85);
     if (bl <= 0) return -1;
     b85[bl] = 0;
-    return snprintf(out, cap, "t:command f:%s d:%s cmd:zfw n:%lu m:%s",
-                    c->job.owner, c->job.target, (unsigned long)i, b85);
+    char ns[24];
+    snprintf(ns, sizeof ns, "%lu", (unsigned long)i);
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "command");
+    xprs_put(&p, "f", c->job.owner);
+    xprs_put(&p, "d", c->job.target);
+    xprs_put(&p, "cmd", "zfw");
+    xprs_put(&p, "n", ns);
+    xprs_put(&p, "m", b85);
+    return xprs_encode(&p, out, cap);
+}
+
+/* A command to the target with no chunk in it: cmd:zfwsig carries the
+ * signature as its message, cmd:zfwq asks what is missing. */
+static int zfw_plain(xcarry_t *c, const char *cmd, const char *m, char *out, int cap)
+{
+    xprs_t p;
+    xprs_init(&p);
+    xprs_put(&p, "t", "command");
+    xprs_put(&p, "f", c->job.owner);
+    xprs_put(&p, "d", c->job.target);
+    xprs_put(&p, "cmd", cmd);
+    xprs_put(&p, "m", m);
+    return xprs_encode(&p, out, cap);
 }
 
 static void text_tick(xcarry_t *c)
@@ -168,9 +192,8 @@ static void text_tick(xcarry_t *c)
             return;
         }
         if (!c->sig_sent) {
-            int n = snprintf(w, sizeof w, "t:command f:%s d:%s cmd:zfwsig m:%s",
-                             c->job.owner, c->job.target, c->job.sig85);
-            if (!send_wire(c, w, n)) return;
+            int n = zfw_plain(c, "zfwsig", c->job.sig85, w, sizeof w);
+            if (n <= 0 || !send_wire(c, w, n)) return;
             c->sig_sent = true;
         }
         c->phase = XCP_QUERY;
@@ -189,8 +212,8 @@ static void text_tick(xcarry_t *c)
             finish(c, XCP_FAILED, 504, m);
             return;
         }
-        int n = snprintf(w, sizeof w, "t:command f:%s d:%s cmd:zfwq", c->job.owner, c->job.target);
-        if (send_wire(c, w, n)) c->phase_ms = t;
+        int n = zfw_plain(c, "zfwq", NULL, w, sizeof w);
+        if (n > 0 && send_wire(c, w, n)) c->phase_ms = t;
     }
 }
 

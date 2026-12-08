@@ -82,7 +82,12 @@ static int describe(char *w, int cap, const char *name, const char *tag, uint32_
     return xprsid_sign(w, n, cap, priv);
 }
 
-static void feed(const char *w, int n) { xfw_on_wire(w, n); xfw_poll(); }
+static void feed(const char *w, int n)
+{
+    xprs_t p;
+    if (xprs_parse(w, n, &p)) xfw_on_wire(&p, w, n);
+    xfw_poll();
+}
 
 int main(void)
 {

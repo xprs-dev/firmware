@@ -79,9 +79,10 @@ xauth_verdict_t xauth_check(const xprs_t *p, const char *self_call,
 void xauth_remember(const char *id, int code);
 
 /**
- * The road back for the command [id] (XPRS.md 11.4): " relay:B,A" when it
- * arrived with `via:A,B`, else "". Append it to the answer's head, before
- * the signature is made. Remembered for the last 8 relayed commands.
+ * The road back for the command [id] (XPRS.md 11.4): the `relay:` value
+ * "B,A" when it arrived with `via:A,B`, else "". Put it in the answer as
+ * `relay:` (xprs_put skips it when empty), before the signature is made.
+ * Remembered for the last 8 relayed commands.
  */
 const char *xauth_back(const char *id);
 
