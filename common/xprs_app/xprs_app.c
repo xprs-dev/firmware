@@ -8492,7 +8492,8 @@ static struct {
 
 static struct {
     char group[17];
-    uint32_t at_s;
+    uint32_t at_s;             /* last read that asked (uptime) */
+    uint32_t again_s;          /* not asked again before this (uptime) */
     uint8_t turn;
 } s_gw_seen[GW_SEEN];
 
@@ -8509,7 +8510,7 @@ static void api_group_read(const char *group)
         if (s_gw_seen[i].at_s < s_gw_seen[oldest].at_s) oldest = i;
     }
     if (slot >= 0) {
-        if (now_s - s_gw_seen[slot].at_s < GW_AGAIN_S) return;
+        if (now_s < s_gw_seen[slot].again_s) return;
         s_gw_seen[slot].turn++;
     } else {
         slot = oldest;
@@ -8517,6 +8518,7 @@ static void api_group_read(const char *group)
         s_gw_seen[slot].turn = 0;
     }
     s_gw_seen[slot].at_s = now_s;
+    s_gw_seen[slot].again_s = now_s + GW_AGAIN_S;
     snprintf(s_gw.group, sizeof s_gw.group, "%s", group);
     s_gw.turn = s_gw_seen[slot].turn;
     s_gw.to[0] = 0;
@@ -8605,7 +8607,7 @@ static void gw_unasked(const char *group)
     s_gw_stat.unasked++;
     for (int i = 0; i < GW_SEEN; i++)
         if (strcmp(s_gw_seen[i].group, group) == 0)
-            s_gw_seen[i].at_s = now_s > GW_AGAIN_S - 60 ? now_s - (GW_AGAIN_S - 60) : 0;
+            s_gw_seen[i].again_s = now_s + 60;
 }
 
 static void gw_pump(void)
