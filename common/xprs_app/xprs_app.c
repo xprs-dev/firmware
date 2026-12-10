@@ -8494,6 +8494,7 @@ static struct {
     char group[17];
     uint32_t at_s;             /* last read that asked (uptime) */
     uint32_t again_s;          /* not asked again before this (uptime) */
+    char until[24];            /* the pages stopped here: go on from it */
     uint8_t turn;
 } s_gw_seen[GW_SEEN];
 
@@ -8516,13 +8517,14 @@ static void api_group_read(const char *group)
         slot = oldest;
         snprintf(s_gw_seen[slot].group, sizeof s_gw_seen[0].group, "%s", group);
         s_gw_seen[slot].turn = 0;
+        s_gw_seen[slot].until[0] = 0;
     }
     s_gw_seen[slot].at_s = now_s;
     s_gw_seen[slot].again_s = now_s + GW_AGAIN_S;
     snprintf(s_gw.group, sizeof s_gw.group, "%s", group);
     s_gw.turn = s_gw_seen[slot].turn;
     s_gw.to[0] = 0;
-    s_gw.until[0] = 0;
+    snprintf(s_gw.until, sizeof s_gw.until, "%s", s_gw_seen[slot].until);
     s_gw_ask.pages = 0;
     s_gw.pending = true;
 }
@@ -8560,6 +8562,14 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
         ESP_LOGI(TAG, "group %s: %s has more, continuing until %s",
                  s_gw.group, rfrom, until);
     } else {
+        /* Stopped at the page limit with more held: the next round goes
+         * on from here, not from the newest again. Any other end: done. */
+        const bool more = c == 206 &&
+                          xprs_get_str(sp, "until", until, sizeof until);
+        for (int i = 0; i < GW_SEEN; i++)
+            if (strcmp(s_gw_seen[i].group, s_gw_ask.group) == 0)
+                snprintf(s_gw_seen[i].until, sizeof s_gw_seen[0].until, "%s",
+                         more ? until : "");
         s_gw_stat.done++;
         ESP_LOGI(TAG, "group %s: %s answered %d after %u page(s)",
                  s_gw_ask.group, rfrom, c, (unsigned)s_gw_ask.pages);
