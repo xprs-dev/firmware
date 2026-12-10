@@ -2327,7 +2327,10 @@ static const char *pol_keys(void)
          * the key would put an X3 on a person: section 3 says the prefix is
          * the holder's choice and only the suffix comes from the key. */
         char call[NOSTR_CALLSIGN_LEN] = "";
-        const char *claimed = (i == 0) ? xcfg_get("own1c", "") : "";
+        static const char *const kc[XAUTH_OWNERS_MAX] = {
+            "own1c", "own2c", "own3c", "own4c"
+        };
+        const char *claimed = xcfg_get(kc[i], "");
         if (claimed[0])
             snprintf(call, sizeof call, "%s", claimed);
         else if (nostr_keys_derive_callsign(npub, call) != ESP_OK)
@@ -2371,6 +2374,8 @@ static bool pol_take_owner(const char *call, const uint8_t pub[32])
     for (int i = 2; i <= XAUTH_OWNERS_MAX; i++) {
         char key[8];
         snprintf(key, sizeof key, "own%d", i);
+        xcfg_set(key, "");
+        snprintf(key, sizeof key, "own%dc", i);
         xcfg_set(key, "");
     }
     ESP_LOGW(TAG, "station claimed by %s (11.9)", call);
