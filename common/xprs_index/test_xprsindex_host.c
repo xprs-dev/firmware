@@ -2296,7 +2296,7 @@ static void test_v3_reopen_rebuilds_the_table(const char *dir)
     CHECK(!v3_exists(dir, 0, "v2"), "a .v2 was written");
     char name[64];
     snprintf(name, sizeof name, "seg_%010u.t3", 0u);
-    CHECK(v3_fsize(dir, name) == 256u * 4u, "a .t3 is %llu bytes",
+    CHECK(v3_fsize(dir, name) == 256u * 8u + 4u, "a .t3 is %llu bytes",
           (unsigned long long)v3_fsize(dir, name));
 
     st = xprsindex_open2(dir, 256);
@@ -2531,6 +2531,145 @@ static void test_v3_only_appends(const char *dir)
     CHECK(memcmp(before, after, nb) == 0, "bytes already in a .v3 were written over");
 }
 
+/* ── Held ids: a record already held is refused, however long ago ──────── */
+extern uint32_t xprsindex_host_idset_max;
+extern bool xprsindex_host_idset_nomem;
+
+static bool held_add(xprsidx_t *st, const char *w)
+{
+    return xprsindex_add(st, w, (int)strlen(w), 0, false, 0);
+}
+/* [n] undirected messages (people's words: kept by any store), tagged. */
+static int held_msgs(xprsidx_t *st, int from, int to, const char *tag)
+{
+    char w[128];
+    int ok = 0;
+    for (int i = from; i < to; i++) {
+        snprintf(w, sizeof w, "t:message f:X1VTRE ts:" TS_2026 " scope:local m:%s %d.",
+                 tag, i);
+        ok += held_add(st, w) ? 1 : 0;
+    }
+    return ok;
+}
+
+/* A history answer replays a message after both rings forgot it: refused,
+ * counted, and still refused after a restart (a sealed segment's ids from
+ * its .t3, the active one's from the walk at open). */
+static void test_held_ids_refuse_a_replay(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    const char *old = "t:message f:X1QZ3N ts:" TS_2025 " scope:local m:said once, long ago";
+    const char *info = "t:info f:X1QZ3N ts:" TS_2025 " m:a fact, once";
+    CHECK(held_add(st, old) && held_add(st, info), "the originals were not stored");
+    CHECK(held_msgs(st, 0, 300, "h") == 300, "300 messages not stored");
+    const char *recent = "t:info f:X1QZ3N ts:" TS_2026 " m:in the active segment";
+    CHECK(held_add(st, recent), "the recent one was not stored");
+    CHECK(held_msgs(st, 300, 340, "h") == 40, "40 more not stored");
+    xprsidx_stats_t s0;
+    xprsindex_stats(st, &s0);
+    CHECK(!held_add(st, old), "a held message, replayed after the rings forgot it, stored again");
+    CHECK(!held_add(st, info), "a held record, replayed after the rings forgot it, stored again");
+    xprsidx_stats_t s1;
+    xprsindex_stats(st, &s1);
+    CHECK(s1.held_again == 2 && s1.count == s0.count,
+          "held_again %u, count %u -> %u", (unsigned)s1.held_again,
+          (unsigned)s0.count, (unsigned)s1.count);
+    xprsindex_close(st);
+
+    st = xprsindex_open2(dir, 256);
+    CHECK(!held_add(st, old), "after a restart: a message from a sealed segment stored again");
+    CHECK(!held_add(st, info), "after a restart: a record from a sealed segment stored again");
+    CHECK(!held_add(st, recent), "after a restart: a record of the active segment stored again");
+    const char *fresh = "t:info f:X1QZ3N ts:" TS_2026 " m:never heard before";
+    CHECK(held_add(st, fresh), "a new record refused");
+    xprsindex_stats(st, &s1);
+    CHECK(s1.held_again == 3 && s1.count == s0.count + 1, "after a restart: held_again %u, count %u",
+          (unsigned)s1.held_again, (unsigned)s1.count);
+    xprsindex_close(st);
+}
+
+/* A retired segment's records are no longer held: a copy that comes back is
+ * stored again, once. */
+static void test_held_ids_follow_eviction(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    const char *a = "t:message f:X1QZ3N ts:" TS_2025 " scope:local m:first of all";
+    CHECK(held_add(st, a), "the first one was not stored");
+    CHECK(held_msgs(st, 0, 700, "e") == 700, "700 messages not stored");
+    CHECK(!held_add(st, a), "held, and stored again");
+    xprsidx_stats_t s;
+    xprsindex_stats(st, &s);
+    xprsindex_set_max_bytes(st, s.used_bytes - 1);
+    CHECK(held_msgs(st, 700, 701, "e") == 1, "the record that brings the eviction");
+    char name[64];
+    snprintf(name, sizeof name, "seg_%010u.v3", 0u);
+    CHECK(!v3_exists(dir, 0, "v3"), "segment 0 was not retired");
+    CHECK(held_add(st, a), "gone with its segment, and still refused when it came back");
+    CHECK(!held_add(st, a), "stored twice after it came back");
+    xprsindex_close(st);
+}
+
+/* A .t3 written before the ids (the offsets alone) still reads, and the
+ * open walks its segment once and writes it again with them. */
+static void test_held_ids_from_an_old_table(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    const char *a = "t:info f:X1QZ3N ts:" TS_2025 " m:in segment zero";
+    CHECK(held_add(st, a), "not stored");
+    CHECK(v3_add_n(st, 1, 600, "o") == 599, "599 records not stored");
+    xprsindex_close(st);
+    char path[512];
+    snprintf(path, sizeof path, "%s/seg_%010u.t3", dir, 0u);
+    CHECK(truncate(path, 256 * 4) == 0, "could not cut the .t3 back");
+    st = xprsindex_open2(dir, 256);
+    char name[64];
+    snprintf(name, sizeof name, "seg_%010u.t3", 0u);
+    CHECK(v3_fsize(dir, name) == 256u * 8u + 4u, "the old .t3 was not written again (%llu bytes)",
+          (unsigned long long)v3_fsize(dir, name));
+    CHECK(!held_add(st, a), "a record under an old .t3 stored again");
+    int bad = 0;
+    for (int i = 1; i < 600; i++) if (!v3_is(st, (uint32_t)i, "o", i)) bad++;
+    CHECK(bad == 0, "%d records did not read back", bad);
+    xprsidx_stats_t s;
+    xprsindex_stats(st, &s);
+    CHECK(s.used_bytes == v3_seg_bytes(dir), "counted %llu bytes, the files hold %llu",
+          (unsigned long long)s.used_bytes, (unsigned long long)v3_seg_bytes(dir));
+    xprsindex_close(st);
+}
+
+/* No memory for the set: the store keeps storing (the rings alone, as
+ * before). A set at its largest keeps the newest ids and still stores. */
+static void test_held_ids_without_room(const char *dir)
+{
+    rm_rf(dir);
+    xprsindex_host_idset_nomem = true;
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    const char *a = "t:info f:X1QZ3N ts:" TS_2025 " m:no set";
+    CHECK(held_add(st, a), "not stored without a set");
+    CHECK(v3_add_n(st, 0, 300, "n") == 300, "300 records not stored without a set");
+    CHECK(!held_add(st, "t:info f:X1VTRE ts:" TS_2026 " m:n 299."), "the ring stopped working");
+    CHECK(held_add(st, a), "without a set an old replay is stored, as before");
+    xprsindex_close(st);
+    xprsindex_host_idset_nomem = false;
+
+    rm_rf(dir);
+    xprsindex_host_idset_max = 256;           /* 179 ids */
+    st = xprsindex_open2(dir, 256);
+    const char *b = "t:info f:X1QZ3N ts:" TS_2025 " m:oldest";
+    CHECK(held_add(st, b), "not stored");
+    CHECK(v3_add_n(st, 0, 600, "f") == 600, "600 records not stored with a small set");
+    char w[128];
+    snprintf(w, sizeof w, "t:info f:X1VTRE ts:" TS_2026 " m:f %d.", 540);
+    CHECK(!held_add(st, w), "a recent replay stored again with a full set");
+    CHECK(held_add(st, b), "past what a full set covers, a replay is stored as before");
+    CHECK(v3_add_n(st, 600, 700, "f") == 100, "the store stopped storing");
+    xprsindex_close(st);
+    xprsindex_host_idset_max = 0;
+}
+
 int main(void)
 {
     const char *dir = "/tmp/xprsidx_test";
@@ -2575,6 +2714,10 @@ int main(void)
     test_old_segments_fix_the_slot_count(dir);
     test_torn_newest_keeps_the_slot_count(dir);
     test_v3_reopen_rebuilds_the_table(dir);
+    test_held_ids_refuse_a_replay(dir);
+    test_held_ids_follow_eviction(dir);
+    test_held_ids_from_an_old_table(dir);
+    test_held_ids_without_room(dir);
     test_v3_torn_tail(dir);
     test_v3_missing_table(dir);
     test_v2_store_moves_on_to_v3(dir);

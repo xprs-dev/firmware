@@ -141,7 +141,24 @@ static bool xi_ts_future(uint32_t ts)
  * times. 128 ids are 512 bytes.
  */
 #define XI_MAIL_RING      128
-#define XI_AUTH_MAX      64   /* authors of held mail whose identity is kept */
+/*
+ * ...and both rings forget. A history answer replays messages a station has
+ * held for days, long after their ids left the rings, and every one of them
+ * was stored again: X3SEP2's LISBOA read back 189 rows for 97 messages,
+ * 2026-12-11. So the store also keeps the id of every record it holds (the
+ * id set, xi_idset_*): 32-bit hashes, open addressing, at most 70% full.
+ * Where there is no PSRAM it is at most 3,072 slots (12 KB, the newest
+ * ~2,150 records); with PSRAM 131,072 (512 KB). Past that it covers the
+ * newest records and the rings the rest, as before.
+ */
+#define XI_IDSET_MIN      256u
+#define XI_IDSET_MAX_RAM  3072u
+#define XI_IDSET_MAX_PS   131072u
+/* A sealed segment's .t3 carries its records' id hashes after the offsets,
+ * behind this word; a .t3 without it (written before 2026-12-11) is the
+ * offsets alone, and is walked and written again when the set is filled. */
+#define XI_T3_IDS_MAGIC   0x53444958u   /* "XIDS" */
+#define XI_AUTH_MAX     64   /* authors of held mail whose identity is kept */
 #define XI_LEFT_RATE_N   16   /* authors whose deposits today are counted */
 #define XI_LEFT_PER_DAY  20   /* first-hand messages one author leaves a day */
 #define XI_DEFAULT_LIMIT  64
@@ -244,6 +261,8 @@ _Static_assert(sizeof(xi_rec_t) == 320, "record must be 320 bytes");
  *   seg_<first>.v3   [0, 8)   xi_seghdr_t, version 3
  *                    [8, ...) records, appended in the order they are written
  *   seg_<first>.t3   slots x uint32: where each slot's record starts, 0 = none
+ *                    then XI_T3_IDS_MAGIC and slots x uint32: each slot's id
+ *                    hash, 0 = none (the id set's; absent before 2026-12-11)
  *
  * Nothing in a .v3 is ever written anywhere but at its end. LittleFS keeps a
  * file as a chain whose blocks point back at the ones before, so a write near
@@ -345,6 +364,15 @@ struct xprsidx_s {
     uint32_t *atab;
     /* The read cursor's table, for the sealed .v3 segment it holds open. */
     uint32_t *rtab;
+    /* The active segment's slot -> id hash (0 = none), beside atab: what the
+     * id set is refilled from, and what its .t3 carries once sealed. */
+    uint32_t *aids;
+    /* Every id held (see XI_IDSET_MAX_RAM); NULL: the rings alone. */
+    uint32_t *idset;
+    uint32_t idset_cap, idset_n;
+    bool     idset_full;      /* at its largest and full: refilled by the writer */
+    bool     idset_said;      /* said once that it could not grow */
+    uint32_t held_again;      /* refused: already held, past both rings */
     uint64_t used_bytes;      /* every segment file, as the volume counts it */
     FILE    *active_fp;
     uint32_t active_first;
@@ -1025,9 +1053,11 @@ static bool xi_load(const xprsidx_t *st, FILE *f, uint32_t size, int fmt,
  * mid-append looks. What follows it is not trusted.
  */
 static uint32_t xi_v3_scan(const xprsidx_t *st, FILE *f, uint32_t size,
-                           uint32_t first, uint32_t *tab, uint32_t *next)
+                           uint32_t first, uint32_t *tab, uint32_t *ids,
+                           uint32_t *next)
 {
     if (tab) memset(tab, 0, (size_t)st->recs * 4u);
+    if (ids) memset(ids, 0, (size_t)st->recs * 4u);
     uint32_t pos = (uint32_t)sizeof(xi_seghdr_t), hi = first;
     char wire[XPRSIDX_WIRE_MAX + 1];
     while (pos + sizeof(xi_vhdr_t) <= size) {
@@ -1040,6 +1070,7 @@ static uint32_t xi_v3_scan(const xprsidx_t *st, FILE *f, uint32_t size,
         if (fread(wire, h.len, 1, f) != 1) break;
         if (xi_vhdr_crc(&h, wire) != h.crc) break;
         if (tab) tab[h.index - first] = pos;
+        if (ids) ids[h.index - first] = xi_id_hash(h.id);
         if (h.index + 1 > hi) hi = h.index + 1;
         pos += n;
     }
@@ -1047,9 +1078,26 @@ static uint32_t xi_v3_scan(const xprsidx_t *st, FILE *f, uint32_t size,
     return pos;
 }
 
-/* A sealed segment's table, beside it, in one whole-file write. Synced: it
+/* [n] uint32s, zeroed, PSRAM first; free() gives them back. */
+static uint32_t *xi_u32_alloc(uint32_t n)
+{
+    uint32_t *p = NULL;
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    p = heap_caps_calloc(n, 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+    if (!p) p = calloc(n, 4);
+    return p;
+}
+
+/* A .t3's size: the offsets alone (before 2026-12-11), or with the ids. */
+static uint32_t xi_t3_old_size(const xprsidx_t *st) { return st->recs * 4u; }
+static uint32_t xi_t3_size(const xprsidx_t *st) { return st->recs * 8u + 4u; }
+
+/* A sealed segment's table, beside it, in one whole-file write: the offsets,
+ * then, when [ids] is given, the id hashes behind XI_T3_IDS_MAGIC. Synced: it
  * is what every later read of the segment goes by. */
-static bool xi_tab_write(xprsidx_t *st, uint32_t first, const uint32_t *tab)
+static bool xi_tab_write(xprsidx_t *st, uint32_t first, const uint32_t *tab,
+                         const uint32_t *ids)
 {
     char path[96];
     xi_tab_path(st, path, sizeof path, first);
@@ -1060,10 +1108,14 @@ static bool xi_tab_write(xprsidx_t *st, uint32_t first, const uint32_t *tab)
         return false;
     }
     bool ok = fwrite(tab, 4, st->recs, f) == st->recs;
+    if (ok && ids) {
+        const uint32_t magic = XI_T3_IDS_MAGIC;
+        ok = fwrite(&magic, 4, 1, f) == 1 && fwrite(ids, 4, st->recs, f) == st->recs;
+    }
     fflush(f);
     XI_FSYNC(f);
     fclose(f);
-    uint32_t now = st->recs * 4u;
+    uint32_t now = ids ? xi_t3_size(st) : xi_t3_old_size(st);
     st->used_bytes = st->used_bytes + now > old ? st->used_bytes + now - old : 0;
     if (!ok) XI_LOGE("segment table %s short", path);
     return ok;
@@ -1077,7 +1129,8 @@ static bool xi_tab_load(xprsidx_t *st, uint32_t first, FILE *seg, uint32_t size)
     if (!st->rtab) return false;
     char path[96];
     xi_tab_path(st, path, sizeof path, first);
-    if (xi_file_size(path) == st->recs * 4u) {
+    uint32_t tsize = xi_file_size(path);
+    if (tsize == xi_t3_old_size(st) || tsize == xi_t3_size(st)) {
         FILE *f = fopen(path, "rb");
         if (f) {
             bool ok = fread(st->rtab, 4, st->recs, f) == st->recs;
@@ -1087,9 +1140,178 @@ static bool xi_tab_load(xprsidx_t *st, uint32_t first, FILE *seg, uint32_t size)
     }
     XI_LOGW("segment %u: no table beside it; rebuilt from its records",
             (unsigned)first);
-    (void)xi_v3_scan(st, seg, size, first, st->rtab, NULL);
-    (void)xi_tab_write(st, first, st->rtab);
+    uint32_t *ids = xi_u32_alloc(st->recs);     /* no room: offsets alone */
+    (void)xi_v3_scan(st, seg, size, first, st->rtab, ids, NULL);
+    (void)xi_tab_write(st, first, st->rtab, ids);
+    free(ids);
     return true;
+}
+
+/* ── The ids held (XI_IDSET_MAX_RAM) ─────────────────────────────────────
+ * Lock held throughout. A hash is never 0 (xi_id_hash), so 0 is an empty
+ * slot. Nothing is ever taken out: a retirement fills the set again from
+ * what is left (xi_idset_fill), which is a few small reads. */
+
+#ifdef XPRSIDX_HOST_TEST
+uint32_t xprsindex_host_idset_max;   /* the tests' largest set; 0: the board's */
+bool xprsindex_host_idset_nomem;     /* the tests' stand-in for a full heap */
+#endif
+
+static uint32_t xi_idset_max(void)
+{
+#ifdef XPRSIDX_HOST_TEST
+    if (xprsindex_host_idset_max) return xprsindex_host_idset_max;
+#endif
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) return XI_IDSET_MAX_PS;
+#endif
+    return XI_IDSET_MAX_RAM;
+}
+
+/* The ids a set of [cap] slots may hold: 70% of it. */
+static uint32_t xi_idset_limit(uint32_t cap) { return cap / 10u * 7u; }
+
+static bool xi_idset_ins(uint32_t *t, uint32_t cap, uint32_t h)
+{
+    uint32_t i = h % cap;
+    while (t[i]) {
+        if (t[i] == h) return false;
+        i = i + 1u == cap ? 0u : i + 1u;
+    }
+    t[i] = h;
+    return true;
+}
+
+static bool xi_idset_has(const xprsidx_t *st, uint32_t h)
+{
+    if (!st->idset || !h) return false;
+    uint32_t i = h % st->idset_cap;
+    for (uint32_t k = 0; k < st->idset_cap; k++) {
+        if (!st->idset[i]) return false;
+        if (st->idset[i] == h) return true;
+        i = i + 1u == st->idset_cap ? 0u : i + 1u;
+    }
+    return false;
+}
+
+/* A table of [cap] slots (within the board's bounds), the ids moved over.
+ * False when there is no memory for it: the old one stays. */
+static bool xi_idset_resize(xprsidx_t *st, uint32_t cap)
+{
+    const uint32_t max = xi_idset_max();
+    if (cap > max) cap = max;
+    if (cap < XI_IDSET_MIN) cap = XI_IDSET_MIN;
+    if (st->idset && cap <= st->idset_cap) return false;
+#ifdef XPRSIDX_HOST_TEST
+    if (xprsindex_host_idset_nomem) return false;
+#endif
+    uint32_t *t = xi_u32_alloc(cap);
+    if (!t) return false;
+    if (st->idset)
+        for (uint32_t i = 0; i < st->idset_cap; i++)
+            if (st->idset[i]) (void)xi_idset_ins(t, cap, st->idset[i]);
+    free(st->idset);
+    st->idset = t;
+    st->idset_cap = cap;
+    return true;
+}
+
+/* One more id held. False when the set cannot take it (at its largest, or
+ * no memory to grow): the record is still stored, and the writer fills the
+ * set again from the newest (xi_write_rec). */
+static bool xi_idset_put(xprsidx_t *st, uint32_t h)
+{
+    if (!st->idset || !h || xi_idset_has(st, h)) return true;
+    if (st->idset_n + 1u > xi_idset_limit(st->idset_cap) &&
+        !xi_idset_resize(st, st->idset_cap * 2u)) {
+        if (!st->idset_said) {
+            XI_LOGW("id set full at %u ids: it keeps the newest from here",
+                    (unsigned)st->idset_n);
+            st->idset_said = true;
+        }
+        st->idset_full = true;
+        return false;
+    }
+    if (xi_idset_ins(st->idset, st->idset_cap, h)) st->idset_n++;
+    return true;
+}
+
+/* A sealed segment's ids into the set, until it holds [stop]: from its .t3,
+ * or, for a .t3 from before the ids (or none) and [may_walk], by walking
+ * the segment and writing its .t3 again with them. Not the read cursor's
+ * table: a retirement may be reading through it. */
+static void xi_idset_seg(xprsidx_t *st, uint32_t first, uint32_t stop, bool may_walk)
+{
+    char path[96];
+    xi_tab_path(st, path, sizeof path, first);
+    if (xi_file_size(path) == xi_t3_size(st)) {
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            uint32_t win[64], magic = 0;
+            bool ok = fseek(f, (long)st->recs * 4L, SEEK_SET) == 0 &&
+                      fread(&magic, 4, 1, f) == 1 && magic == XI_T3_IDS_MAGIC;
+            for (uint32_t i = 0; ok && i < st->recs && st->idset_n < stop; i += 64) {
+                uint32_t take = st->recs - i < 64 ? st->recs - i : 64;
+                if (fread(win, 4, take, f) != take) { ok = false; break; }
+                for (uint32_t k = 0; k < take && st->idset_n < stop; k++)
+                    if (win[k]) (void)xi_idset_put(st, win[k]);
+            }
+            fclose(f);
+            if (ok) return;
+        }
+    }
+    if (!may_walk) return;
+    char spath[96];
+    xi_seg_path(st, spath, sizeof spath, first);
+    uint32_t size = xi_file_size(spath);
+    if (size < sizeof(xi_seghdr_t)) return;
+    uint32_t *tab = xi_u32_alloc(st->recs), *ids = xi_u32_alloc(st->recs);
+    FILE *f = (tab && ids) ? fopen(spath, "rb") : NULL;
+    if (f && xi_seg_hdr_ok(st, f, 3)) {
+        (void)xi_v3_scan(st, f, size, first, tab, ids, NULL);
+        fclose(f);
+        f = NULL;
+        (void)xi_tab_write(st, first, tab, ids);
+        XI_LOGI("segment %u: its ids written beside it", (unsigned)first);
+        for (uint32_t s = 0; s < st->recs && st->idset_n < stop; s++)
+            if (ids[s]) (void)xi_idset_put(st, ids[s]);
+    }
+    if (f) fclose(f);
+    free(tab);
+    free(ids);
+}
+
+/* The set again, from what the store holds now: the records waiting for the
+ * card, the segment being written, then the sealed .v3 segments newest
+ * first, until three quarters full, so the next records have room. Older
+ * formats (.bin, .v2: SD stores from before the move) are not read for it;
+ * the rings stand in for them, as they always did. */
+static void xi_idset_fill(xprsidx_t *st)
+{
+    if (!st->idset) return;
+    /* As large as what is held needs, where the board allows it. */
+    uint32_t want = (st->count + st->recs) / 7u * 10u + 1u;
+    if (want > st->idset_cap) (void)xi_idset_resize(st, want);
+    memset(st->idset, 0, (size_t)st->idset_cap * 4u);
+    st->idset_n = 0;
+    st->idset_full = false;
+    const uint32_t lim = xi_idset_limit(st->idset_cap);
+    const uint32_t stop = lim - lim / 4u;
+    for (int i = 0; i < st->q_count; i++)
+        (void)xi_idset_put(st, xi_id_hash(st->queue[(st->q_head + i) % XI_QUEUE_LEN].id));
+    if (st->aids)                       /* slot order is age order: newest first */
+        for (uint32_t s = st->recs; s-- > 0 && st->idset_n < stop;)
+            if (st->aids[s]) (void)xi_idset_put(st, st->aids[s]);
+    if (!st->written_end) return;
+    const uint32_t top = xi_seg_of(st, st->written_end - 1u);
+    for (uint32_t f = top; st->idset_n < stop; f -= st->recs) {
+        if (xi_fmt(st, f) != XI_FMT_V3) break;
+        /* The newest, when it is not open, may still be written to: only
+         * a table it already has is read, none is made for it. */
+        if (!(st->active_fp && f == st->active_first))
+            xi_idset_seg(st, f, stop, f != top);
+        if (f < st->oldest_first + st->recs) break;
+    }
 }
 
 static bool xi_read_rec(xprsidx_t *st, uint32_t index, xi_rec_t *out)
@@ -1543,6 +1765,9 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
         free(st);
         return NULL;
     }
+    /* The active segment's ids, for the id set; without them the store
+     * runs on the rings alone, as it did before. */
+    st->aids = xi_u32_alloc(st->recs);
 
     if (any) {
         /* The indices the newest segment of an old format never filled are
@@ -1574,7 +1799,7 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
             FILE *f = fopen(path, "r+b");
             uint32_t next = last_first, end = 0;
             if (f && size >= sizeof(xi_seghdr_t) && xi_seg_hdr_ok(st, f, 3)) {
-                end = xi_v3_scan(st, f, size, last_first, st->atab, &next);
+                end = xi_v3_scan(st, f, size, last_first, st->atab, st->aids, &next);
                 if (end < size) {
                     XI_LOGW("segment %u: %u byte(s) after its last whole record cut off",
                             (unsigned)last_first, (unsigned)(size - end));
@@ -1643,6 +1868,14 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
      * make) are trimmed here, before the writer can append to them. */
     if (st->oldest_first) xi_tails_trim(st);
     xi_kc_load(st);
+    /* Every id held, so a replay of anything kept is known as one. */
+    if (st->aids && xi_idset_resize(st, XI_IDSET_MIN)) {
+        xi_idset_fill(st);
+        XI_LOGI("id set: %u of %u records, %u slots", (unsigned)st->idset_n,
+                (unsigned)st->count, (unsigned)st->idset_cap);
+    } else {
+        XI_LOGW("no memory for the id set: duplicates caught by the rings only");
+    }
     st->ready = true;
     xi_census_locked(st);
 #ifndef XPRSIDX_HOST_TEST
@@ -1682,6 +1915,8 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
         if (st->active_fp) fclose(st->active_fp);
         free(st->atab);
         free(st->rtab);
+        free(st->aids);
+        free(st->idset);
         free(st);
         return NULL;
     }
@@ -2844,6 +3079,8 @@ static void xi_evict_finish(xprsidx_t *st)
     st->oldest_first = next_oldest;
     xi_count_held(st);
     xi_tails_trim(st);
+    /* Its ids are no longer held: a copy that comes back is new again. */
+    xi_idset_fill(st);
     /* A dropped segment can take a callsign's last record with it, and the
      * cache cannot know which -- rebuild on the next ask. */
     st->dir_valid = false;
@@ -3181,6 +3418,8 @@ void xprsindex_close(xprsidx_t *st)
     XI_UNLOCK(st);
     free(st->atab);
     free(st->rtab);
+    free(st->aids);
+    free(st->idset);
     free(st);
 }
 
@@ -3306,6 +3545,12 @@ static int xi_add_locked(xprsidx_t *st, const char *wire, int len,
     for (int i = 0; i < XI_DEDUP_RING; i++) {
         if (st->dedup[i] == h) return XI_ADD_DUPLICATE;   /* heard again, already kept */
     }
+    /* Held already, though both rings forgot it long ago: a history answer
+     * replaying what is kept here, or the first catch-up after a restart. */
+    if (xi_idset_has(st, h)) {
+        st->held_again++;
+        return XI_ADD_DUPLICATE;
+    }
     /* The same announcement with a new clock on it: keep the first, drop the
      * repeats, so an archive fills with what was said rather than with who
      * was present. */
@@ -3414,6 +3659,10 @@ static int xi_add_locked(xprsidx_t *st, const char *wire, int len,
     /* Decided, and accepted. */
     st->dedup[st->dedup_pos] = h;
     st->dedup_pos = (st->dedup_pos + 1) % XI_DEDUP_RING;
+    /* At accept, like the rings: a copy heard while this one waits for the
+     * card is the same record. One the writer then refuses (forged) stays
+     * in the set until it is next filled, as it stays in the rings. */
+    (void)xi_idset_put(st, h);
     if (talk) {
         st->mail_seen[st->mail_pos] = h;
         st->mail_pos = (st->mail_pos + 1) % XI_MAIL_RING;
@@ -3457,8 +3706,9 @@ static void xi_active_close(xprsidx_t *st, bool seal)
     XI_FSYNC(st->active_fp);
     fclose(st->active_fp);
     st->active_fp = NULL;
-    if (seal) (void)xi_tab_write(st, st->active_first, st->atab);
+    if (seal) (void)xi_tab_write(st, st->active_first, st->atab, st->aids);
     memset(st->atab, 0, (size_t)st->recs * 4u);
+    if (st->aids) memset(st->aids, 0, (size_t)st->recs * 4u);
 }
 
 static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
@@ -3484,7 +3734,7 @@ static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
             /* One that is already there (a clear's restart, or a segment
              * this store is reopened into): carry on after its last whole
              * record, its table rebuilt from them. */
-            end = xi_v3_scan(st, f, size, seg_first, st->atab, NULL);
+            end = xi_v3_scan(st, f, size, seg_first, st->atab, st->aids, NULL);
         } else {
             /* New, or cut off before its header was down, or laid down with
              * another slot count, which this store cannot read: started
@@ -3505,6 +3755,7 @@ static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
                 return false;
             }
             memset(st->atab, 0, (size_t)st->recs * 4u);
+            if (st->aids) memset(st->aids, 0, (size_t)st->recs * 4u);
             end = (uint32_t)sizeof(xi_seghdr_t);
             st->used_bytes += end;
         }
@@ -3541,6 +3792,13 @@ static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
     if (fwrite(buf, n, 1, st->active_fp) != 1) return false;
     st->atab[r.index % st->recs] = off;
     st->active_end += n;
+    /* Its id is held now. A set that could not take it is filled again from
+     * the newest records, here on the writer, never on the receive path. */
+    if (st->aids) {
+        const uint32_t idh = xi_id_hash(r.id);
+        st->aids[r.index % st->recs] = idh;
+        if (!xi_idset_put(st, idh)) xi_idset_fill(st);
+    }
     st->used_bytes += n;
     if (r.index + 1 > st->written_end) st->written_end = r.index + 1;
     if (r.index >= st->kc_end) xi_kc_note(st, &r, +1);
@@ -4496,6 +4754,9 @@ uint32_t xprsindex_restore_mail(xprsidx_t *st, const uint8_t *buf, size_t len)
             xprs_type(&p, tbuf, sizeof tbuf);
             r.type = (uint8_t)xprsidx_type_code(tbuf);
             xprs_id_of(r.wire, r.len, r.id);
+            /* A store that held a message twice rescued it twice: the
+             * first copy is the one kept. */
+            if (xi_idset_has(st, xi_id_hash(r.id))) { at += 9u + wl; continue; }
             char cb[XPRSIDX_CALL_LEN];
             if (xprs_get_str(&p, "f", cb, sizeof cb)) xi_copy(r.from, sizeof r.from, cb, -1);
             if (xprs_get_str(&p, "d", cb, sizeof cb)) xi_copy(r.to, sizeof r.to, cb, -1);
@@ -4536,6 +4797,7 @@ void xprsindex_stats(xprsidx_t *st, xprsidx_stats_t *out)
     out->skipped      = st->skipped;
     out->unverified   = st->unverified;
     out->forged       = st->forged;
+    out->held_again   = st->held_again;
 }
 
 #ifndef XPRSIDX_HOST_TEST

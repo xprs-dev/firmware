@@ -450,7 +450,26 @@ layout -- the same table at the FRONT of the segment, rewritten for every
 record -- would have rewritten the whole segment per packet. `.v2` segments
 (table at the front) are still read and never written again; a store that
 finds one starts its records in a `.v3` at the next boundary, and a newest
-`.v2` cut off before its header was down is dropped. The slot count follows the budget
+`.v2` cut off before its header was down is dropped.
+
+The store refuses a record whose identifier it already holds, however long
+ago it was stored (2026-12-11). The two dedup rings (32 ids, 128 for mail
+and chat) forget within minutes, and a history answer replays messages held
+for days: X3SEP2's LISBOA read back 189 rows for 97 messages, byte-identical
+copies, after a few catch-ups. So the store keeps a set of the 32-bit id
+hashes of everything it holds (open addressing, at most 70% full): a sealed
+segment's `.t3` carries its records' hashes after the offsets (behind the
+word `XIDS`; a `.t3` from before is walked once and written again), the
+active segment's come from the walk at open, and a retirement fills the set
+again from what is left, so a copy that comes back after its segment went is
+new again. Without PSRAM the set is at most 3,072 slots (12 KB, the newest
+~2,150 records); with PSRAM 131,072 (512 KB). When it is full the writer
+fills it again from the newest records; `.v2` and `.bin` segments are not
+read for it, and the rings stand in for them as before. The first copy is
+kept, verified or not; a refused replay is counted as `again=` in the
+`index queue:` line (`held_again`).
+
+The slot count follows the budget
 (`xprsindex_seg_records`): the most, up to 4096, for which a segment of
 full-size packets is at most an eighth of the budget, and never under 256.
 That is 256 on the 832 KB boards (C3 mini, generic) and the e-paper's 704 KB

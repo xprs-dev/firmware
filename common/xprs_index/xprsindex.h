@@ -249,6 +249,10 @@ typedef struct {
      * its regulars' traffic only (xi_rank): visitors' beacons, other
      * stations' commands and results. */
     uint32_t skipped;
+    /* Not stored again since boot: a record whose id the store already
+     * holds, heard after both dedup rings had forgotten it (a history
+     * answer's replay, the first catch-up after a restart). */
+    uint32_t held_again;
 } xprsidx_stats_t;
 
 /** Return false to stop the query early. */

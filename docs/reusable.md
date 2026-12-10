@@ -642,7 +642,12 @@ reuse potential.
   serving order) rather than a new list of types.
 - `xi_is_letter(type)`: message, receipt, reaction: what is carried as mail.
   A `d:` alone does not make a record mail.
-- `xi_v3_scan(st, f, size, first, tab, &next)` (`xprsindex.c`): walk an
+- `xi_idset_put/has/fill` (`xprsindex.c`): a set of 32-bit hashes, open
+  addressing, 0 = empty, grown by doubling to a board's bound, never
+  deleted from: refilled from the source of truth instead. The shape for
+  "have I seen this id anywhere" on a board, where a ring forgets too soon.
+- `xi_u32_alloc(n)` (`xprsindex.c`): n zeroed uint32s, PSRAM first.
+- `xi_v3_scan(st, f, size, first, tab, ids, &next)` (`xprsindex.c`): walk an
   append-only file of self-describing records (magic, own index, length,
   CRC) from the front, stopping at the first one that is not whole. The
   pattern for any store on LittleFS: append only, keep the lookup table in

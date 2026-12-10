@@ -11450,11 +11450,12 @@ named_done:
              * counted and never said, and on a T-Deck it was where most of
              * what the station heard was being lost. */
             ESP_LOGI(TAG, "index queue: waiting=%lu dropped=%lu ring=%lu "
-                     "held=%lu verified=%lu forged=%lu skipped=%lu", (unsigned long)waiting,
+                     "held=%lu verified=%lu forged=%lu skipped=%lu again=%lu",
+                     (unsigned long)waiting,
                      (unsigned long)dropped, (unsigned long)s_idxq_dropped,
                      (unsigned long)st2.count,
                      (unsigned long)st2.verified, (unsigned long)st2.forged,
-                     (unsigned long)st2.skipped);
+                     (unsigned long)st2.skipped, (unsigned long)st2.held_again);
         }
 
         /* Settings asked for the archive to be deleted: close the store,
