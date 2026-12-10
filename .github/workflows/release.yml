@@ -84,6 +84,18 @@ jobs:
           echo "env=$ENV" >> "$GITHUB_OUTPUT"
       - name: Build
         run: pio run -d "${{ steps.proj.outputs.proj }}" -e "${{ steps.proj.outputs.env }}"
+      - name: Keep the ELF
+        # A crash dump names addresses; only this build's ELF turns them into
+        # functions (the C3's btController dump of 0.7.9 could not be read).
+        run: |
+          mkdir -p elf
+          cp "${{ steps.proj.outputs.proj }}/.pio/build/${{ steps.proj.outputs.env }}/firmware.elf" \
+             "elf/${{ matrix.board }}-${{ steps.ver.outputs.version }}.elf" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elf-${{ matrix.board }}
+          path: elf/
+          if-no-files-found: ignore
       - name: Collect the image
         run: |
           python3 tools/scripts/collect_prebuilt.py --out "${{ steps.ver.outputs.out }}" "${{ matrix.board }}"
@@ -123,6 +135,11 @@ jobs:
         with:
           path: built
           pattern: image-*
+      - uses: actions/download-artifact@v4
+        with:
+          path: elf
+          pattern: elf-*
+          merge-multiple: true
       - name: Place the images
         id: images
         run: |
@@ -205,4 +222,6 @@ jobs:
           } > notes.md
           PRE=""; [ "$CH" = beta ] && PRE="--prerelease"
           gh release delete "$TAG" --yes 2>/dev/null || true
-          gh release create "$TAG" $PRE --title "firmware $VER ($CH)" --notes-file notes.md dist/$CH/*.bin dist/$CH/listing.xfl docs/firmware.json
+          # The ELFs go with the release, not into the signed folder: nothing
+          # installs them, they decode a crash dump.
+          gh release create "$TAG" $PRE --title "firmware $VER ($CH)" --notes-file notes.md dist/$CH/*.bin dist/$CH/listing.xfl docs/firmware.json $(ls elf/*.elf 2>/dev/null)
