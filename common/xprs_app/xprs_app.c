@@ -2459,6 +2459,41 @@ static void exchanged_note(const char *call)
     s_exch_pos = (uint8_t)((s_exch_pos + 1) % EXCH_MAX);
 }
 
+/* Every copy of a message heard used to draw a fresh signed receipt: the
+ * station holding it re-airs it, relays repeat it, and on the bench a T-Deck
+ * answered one message twice a second for half a minute (2026-12-10). A
+ * repeat is still answered (XPRS.md 9.3: its sender may not have the first
+ * receipt), backed off per message as the app does (core c69c016): at once,
+ * then after 20 s, 2 min and 10 min. Eight messages remembered, RAM only. */
+#define ACK_RING 8
+static struct { uint32_t h; uint32_t at_s; uint8_t n; } s_ack_ring[ACK_RING];
+static uint8_t s_ack_ring_pos;
+
+static bool ack_due(const char *wire, int len)
+{
+    static const uint16_t k_wait[] = { 20, 120, 600 };
+    char id[XPRS_ID_LEN] = "";
+    if (!xprs_id_of(wire, len, id)) return true;
+    uint32_t h = 2166136261u;
+    for (int i = 0; id[i]; i += 1) h = (h ^ (uint8_t)id[i]) * 16777619u;
+    if (!h) h = 1;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000);
+    for (int i = 0; i < ACK_RING; i += 1) {
+        if (s_ack_ring[i].h != h) continue;
+        int k = s_ack_ring[i].n ? s_ack_ring[i].n - 1 : 0;
+        if (k > 2) k = 2;
+        if (now - s_ack_ring[i].at_s < k_wait[k]) return false;
+        s_ack_ring[i].at_s = now;
+        if (s_ack_ring[i].n < 255) s_ack_ring[i].n += 1;
+        return true;
+    }
+    s_ack_ring[s_ack_ring_pos].h = h;
+    s_ack_ring[s_ack_ring_pos].at_s = now;
+    s_ack_ring[s_ack_ring_pos].n = 1;
+    s_ack_ring_pos = (uint8_t)((s_ack_ring_pos + 1) % ACK_RING);
+    return true;
+}
+
 /* One slot each way. A dropped job is not a lost fact: an unacknowledged
  * message is re-sent by its sender's own ladder, and a receipt we missed
  * arrives again with the next copy. A queue would buy nothing but RAM. */
@@ -3786,7 +3821,8 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
         if (!xprs_get_str(&sp, "d", dst, sizeof dst) || !dst[0]) break;
         if (!is_self(dst)) break;             /* not ours to acknowledge */
 
-        if (exchanged_with(call) && !s_rcpt_out.pending) {
+        if (exchanged_with(call) && !s_rcpt_out.pending &&
+            ack_due(wire, len)) {
             memcpy(s_rcpt_out.wire, wire, len);
             s_rcpt_out.wire[len] = 0;
             s_rcpt_out.len = len;
@@ -10795,7 +10831,12 @@ no_announce:
                  * the receipt said nothing when the sender came back, and
                  * the tick waited for some other station to repeat it. */
                 .types = xprsidx_type_mask("message,receipt"),
-                .only = rcall,
+                /* Addressed TO them. `only:` also matched what they wrote,
+                 * and a station's own receipts and messages, newest first,
+                 * filled the page of four: the letter held for them was
+                 * never on it, nothing went out, and the round ended for
+                 * ten minutes (bench, 2026-12-10). */
+                .to = rcall,
                 .asker = rcall,          /* xi_may_serve: their own mail */
                 /* Where the last page stopped: mail older than the oldest
                  * we handed over. Zero on the first sighting of a round. */
@@ -10809,7 +10850,7 @@ no_announce:
             s_page->reach = bearer_reach(rbearer);
             xprsindex_query(s_index, &q, hist_collect, NULL);
             int aired = 0;
-            uint32_t oldest = 0;               /* of what actually went out */
+            uint32_t oldest = 0;               /* of the page, where the next one resumes */
             /* The authors whose identity went out with this page. */
             char keyed[4][XPRS_CALL_LEN];
             int nkeyed = 0;
@@ -10819,6 +10860,16 @@ no_announce:
                 xprs_t mp;
                 char mto[16] = "";
                 if (!xprs_parse(s_page->wire[i], s_page->len[i], &mp)) continue;
+                /* The resume mark counts every row on the page, aired or
+                 * not: a page of four already delivered must still lead to
+                 * the older ones behind it. */
+                {
+                    char pts[24] = "";
+                    if (xprs_get_str(&mp, "ts", pts, sizeof pts)) {
+                        uint32_t t = xprsindex_ts_to_epoch(pts, (int)strlen(pts));
+                        if (t && (!oldest || t < oldest)) oldest = t;
+                    }
+                }
                 if (!xprs_get_str(&mp, "d", mto, sizeof mto)) continue;
                 if (strncasecmp(mto, rcall, strlen(rcall)) != 0) continue;
                 /* 13.3: "the recipient's s:ack releases carriers still
@@ -10915,14 +10966,6 @@ no_announce:
                 idx_air(rbearer, rel, rn);
                 aired++;
                 if (is_rcpt && relid[0]) acked_note(relid);   /* handed over */
-                /* Where the next page resumes. Read from the wire because
-                 * that is what was handed over; a record with no ts: cannot
-                 * anchor a page, so it does not move the mark. */
-                char mts[24] = "";
-                if (xprs_get_str(&mp, "ts", mts, sizeof mts)) {
-                    uint32_t t = xprsindex_ts_to_epoch(mts, (int)strlen(mts));
-                    if (t && (!oldest || t < oldest)) oldest = t;
-                }
             }
             /* A full page means there is more behind it: resume there, and
              * come back sooner than the idle period. A short one is the end
