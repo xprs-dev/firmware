@@ -266,11 +266,10 @@ def main(argv):
 
 
     # Read back what was signed with the verifier the station uses.
+    # sign() puts sig: last (a packet ends m:, sig:, via:, XPRS.md 4), so it
+    # is split off the end; looking for it before m: broke 0.7.9's publish.
     for w in wires:
-        head = w.split(" m:", 1)
-        toks = [t for t in head[0].split(" ") if not t.startswith("sig:")]
-        line = " ".join(toks) + (" m:" + head[1] if len(head) > 1 else "")
-        sig = [t for t in head[0].split(" ") if t.startswith("sig:")][0][4:]
+        line, _, sig = w.rpartition(" sig:")
         r = subprocess.run([xsign, "--verify", pub, line, sig], capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"publish_folder: a signature did not verify: {w}")
