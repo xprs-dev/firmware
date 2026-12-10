@@ -356,6 +356,7 @@ struct xprsidx_s {
     xprsidx_gate_fn gate;           /* "the radio is idle" — may be NULL */
     xprsidx_verify_cb_t verify;     /* section 9.1, run on the writer task */
     uint32_t verified, unverified, forged;
+    uint32_t skipped;               /* not kept: a small store's rank 2 (xi_rank) */
     volatile bool paused;           /* a reader owns the card right now */
     xi_rec_t queue[XI_QUEUE_LEN];   /* decided, not yet on the card */
 #ifndef XPRSIDX_HOST_TEST
@@ -1885,9 +1886,80 @@ static void xi_auth_add(xprsidx_t *st, const char *call)
     st->mail_auth_n += 1;
 }
 
+/* ── What the archive keeps first (QoS.md 4.4, by the owner's order) ─────
+ *
+ * The owner's order (2026-12-10): what people wrote first (conversation,
+ * alerts, news, offers, events: QoS.md L0 and L2, and the owners' own, L1),
+ * then the traffic of people who use the station often, then visitors'
+ * traffic and the stations' own talk (L3 transactions, L4 keys, L5
+ * presence, L6 bulk). Rank 0, 1, 2 in that order. */
+#define XI_REGULAR_DAYS  3          /* distinct days heard (xi_reg_note) */
+#define XI_SMALL_STORE   (2u * 1024u * 1024u)
+
+static bool xi_is_written(uint8_t type);
+static bool xi_by_us(const xprsidx_t *st, const xi_rec_t *r);
+
+/* A letter: what is held for a person who is away (store-and-forward.md 5.5:
+ * messages AND receipts), and a reaction to one. */
+static bool xi_is_letter(uint8_t type)
+{
+    return type == XI_T_MESSAGE || type == XI_T_RECEIPT || type == XI_T_REACTION;
+}
+
+static bool xi_is_human(uint8_t type)
+{
+    return xi_is_written(type) || type == XI_T_RECEIPT || type == XI_T_STATUS ||
+           type == XI_T_MODERATE || type == XI_T_MAILBOX || type == XI_T_PASSAGE ||
+           type == XI_T_CHANNEL || type == XI_T_REPORT;
+}
+
+bool xprsindex_wire_is_human(const char *wire, int len)
+{
+    if (!wire || len <= 0 || !xprs_looks_like((const uint8_t *)wire, len)) return false;
+    xprs_t p;
+    if (!xprs_parse(wire, len, &p)) return false;
+    char type[16];
+    xprs_type(&p, type, sizeof type);
+    const int code = xprsidx_type_code(type);
+    return xi_is_human((uint8_t)code) || code == XI_T_IDENTITY;
+}
+
+static bool xi_is_regular(const xprsidx_t *st, const char *call)
+{
+    if (!call || !*call) return false;
+    for (int i = 0; i < st->reg_n; i++)
+        if (xi_base_eq(st->reg[i].call, call)) return st->reg[i].days >= XI_REGULAR_DAYS;
+    return false;
+}
+
+static int xi_rank(const xprsidx_t *st, const xi_rec_t *r)
+{
+    if (xi_is_human(r->type) || xi_by_us(st, r)) return 0;
+    /* A key opens a sealed letter, and the author's identity is usually
+     * heard before the letter it opens (the presence ring keeps one copy). */
+    if (r->type == XI_T_IDENTITY) return 0;
+    if (r->to[0] && ((st->own[0] && xi_base_eq(r->to, st->own)) ||
+                     (st->mine && st->mine(r->to)))) return 0;
+    return xi_is_regular(st, r->from) ? 1 : 2;
+}
+
+/* A store this small (a C3's flash) keeps ranks 0 and 1 only: writing every
+ * beacon and every station's history ask and retiring them again kept its
+ * flash busy without a pause, its heap down to 2 KB and its queue
+ * dropping what people wrote (2026-12-10). */
+static bool xi_small(const xprsidx_t *st)
+{
+    return st->max_bytes && st->max_bytes < XI_SMALL_STORE;
+}
+
 static int xi_class_of(const xprsidx_t *st, const xi_rec_t *r)
 {
-    if (!(r->flags & XI_F_MAIL)) return xi_is_alert(r) ? 2 : 1;
+    /* Mail is a letter for somebody: a message, a receipt, a reaction.
+     * Other stations' commands and results carry a d: too, and were carried
+     * forward at every retirement as if they were (C3, 2026-12-10); they are
+     * still served to their two parties only (xi_may_serve). */
+    if (!(r->flags & XI_F_MAIL) || !xi_is_letter(r->type))
+        return xi_is_alert(r) ? 2 : 1;
     /* Left here first-hand, sealed, for whoever arrives: the station is
      * where the two meet, and nothing else holds a copy. */
     if (r->flags & XI_F_LEFT) return 3;
@@ -3064,6 +3136,13 @@ static int xi_add_locked(xprsidx_t *st, const char *wire, int len,
     /* Who is actually here. Counted from the AUTHOR of anything stored, so
      * presence is observed rather than declared -- see xi_reg_note. */
     xi_reg_note(st, r.from, ts_now);
+    /* A small store keeps what people wrote and its regulars' traffic;
+     * the author is counted above first, so a visitor who keeps coming
+     * becomes a regular. */
+    if (!outgoing && xi_small(st) && xi_rank(st, &r) == 2) {
+        st->skipped++;
+        return XI_ADD_REFUSED;
+    }
 
     /* Hand it to the card BEFORE spending the index on it. A full queue
      * drops the newest record on purpose (the card is slower than the air),
@@ -4227,6 +4306,7 @@ void xprsindex_stats(xprsidx_t *st, xprsidx_stats_t *out)
     out->total_bytes  = xi_card_total(st->dir);
     out->free_bytes   = xi_card_free(st->dir);
     out->verified     = st->verified;
+    out->skipped      = st->skipped;
     out->unverified   = st->unverified;
     out->forged       = st->forged;
 }

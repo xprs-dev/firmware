@@ -245,6 +245,10 @@ typedef struct {
     /* Authorship, since boot. `forged` counts records refused, not stored. */
     uint32_t verified, unverified, forged;
     uint64_t used_bytes;    /* what the store's segments occupy */
+    /* Not kept since boot because a small store keeps what people wrote and
+     * its regulars' traffic only (xi_rank): visitors' beacons, other
+     * stations' commands and results. */
+    uint32_t skipped;
 } xprsidx_stats_t;
 
 /** Return false to stop the query early. */
@@ -366,6 +370,11 @@ enum {
     XI_ADD_DROPPED,         /* the write queue is full (the card is slower than the air) */
     XI_ADD_REFUSED,         /* not a packet the index keeps, or no store */
 };
+
+/** What people wrote, or the key that opens it (xi_rank's rank 0 by type):
+ *  what a full queue before the store keeps in preference to station talk.
+ *  Pure: no store, no lock. */
+bool xprsindex_wire_is_human(const char *wire, int len);
 
 /** xprsindex_add2, saying which of the above happened. */
 int xprsindex_add3(xprsidx_t *st, const char *wire, int len,

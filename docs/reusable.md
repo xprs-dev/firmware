@@ -634,3 +634,11 @@ reuse potential.
 - `heap_mark(stage)` (`xprs_app.c`): internal free, largest block and
   minimum since boot at one named point. A new subsystem started at boot
   gets a `heap_mark("after <it>")` line.
+- `xi_rank(st, rec)` (`xprsindex.c`): the owner's order for the archive,
+  0 what people wrote (and identities, the owners', anything for us), 1 a
+  regular's traffic (`xi_is_regular`, 3 distinct days), 2 visitors and
+  station talk. A small store (`xi_small`) does not write rank 2. Reuse it
+  for any "what goes first" decision in the archive (a fetch order, a
+  serving order) rather than a new list of types.
+- `xi_is_letter(type)`: message, receipt, reaction: what is carried as mail.
+  A `d:` alone does not make a record mail.

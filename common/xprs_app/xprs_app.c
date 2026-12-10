@@ -638,8 +638,28 @@ static void idx_enqueue(const char *wire, int len, int rssi, uint8_t bearer)
     if (len > XPRSIDX_WIRE_MAX) return;
     int w = s_idxq_w, nw = (w + 1) % IDXQ_N;
     int used = (w - s_idxq_r + IDXQ_N) % IDXQ_N;
-    if (used >= IDXQ_N - 1 - IDXQ_OWN_RESERVE) {    /* full for heard: drop, count */
+    if (used >= IDXQ_N - 1 - IDXQ_OWN_RESERVE) {    /* full for heard */
+        /* What people wrote takes the place of station talk still waiting
+         * (the owner's order, 2026-12-10): on the C3 the twelve slots filled
+         * with other stations' history asks while the store was read, and
+         * the message behind them was the one turned away. Only slots two
+         * or more past the reader's are taken: it works on its own slot
+         * alone, and it is waiting on the store while the ring is full. */
         s_idxq_dropped++;
+        if (!xprsindex_wire_is_human(wire, len)) return;
+        int r = s_idxq_r;
+        for (int k = 2; k < used; k++) {
+            int v = (r + k) % IDXQ_N;
+            if (s_idxq[v].own || xprsindex_wire_is_human(s_idxq[v].wire, s_idxq[v].len))
+                continue;
+            s_idxq[v].len = 0;                      /* not a packet while it changes */
+            memcpy(s_idxq[v].wire, wire, len);
+            s_idxq[v].wire[len] = 0;
+            s_idxq[v].rssi = (int8_t)(rssi < -127 ? -127 : rssi);
+            s_idxq[v].bearer = bearer;
+            s_idxq[v].len = (int16_t)len;
+            return;
+        }
         return;
     }
     memcpy(s_idxq[w].wire, wire, len);
@@ -11273,10 +11293,11 @@ named_done:
              * counted and never said, and on a T-Deck it was where most of
              * what the station heard was being lost. */
             ESP_LOGI(TAG, "index queue: waiting=%lu dropped=%lu ring=%lu "
-                     "held=%lu verified=%lu forged=%lu", (unsigned long)waiting,
+                     "held=%lu verified=%lu forged=%lu skipped=%lu", (unsigned long)waiting,
                      (unsigned long)dropped, (unsigned long)s_idxq_dropped,
                      (unsigned long)st2.count,
-                     (unsigned long)st2.verified, (unsigned long)st2.forged);
+                     (unsigned long)st2.verified, (unsigned long)st2.forged,
+                     (unsigned long)st2.skipped);
         }
 
         /* Settings asked for the archive to be deleted: close the store,

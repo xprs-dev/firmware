@@ -285,6 +285,24 @@ in slices, the queue drained between them: a slice ends when a heard record
 is waiting or after 0.3 s (0.8 s and a half-full queue only when the volume
 is short of room or the store an eighth past its budget), so nothing heard is dropped for it, which a
 whole segment at a time did (700 records during one clear on the C3).
+A retirement that is not urgent waits 200 ms between its slices: at 20 ms
+the C3, whose store sits at its budget, held the store over 90% of the time.
+
+**What a small store keeps** (an archive budget under 2 MB: the C3's 832 KB
+volume). The owner's order (2026-12-10), after QoS.md 4.4's classes: first
+what people wrote (messages, receipts, reactions, alerts, news, posts,
+statuses, places, events, polls, offers and needs, mailbox declarations,
+check-ins, reports) and identities, whose keys open the letters; the
+owners' own traffic and anything addressed to the station or an owner;
+then the traffic of regulars (heard on 3 or more distinct days, the
+regulars list). Visitors' beacons and services, and other stations'
+commands, results and requests to each other, are not written: they kept
+the C3's flash retiring without a pause, its heap near 2 KB and its queue
+dropping what people wrote. They are counted as `skipped=` on the `index
+queue:` log line. A larger store keeps everything, as before. Only letters
+(message, receipt, reaction) addressed to somebody are carried forward as
+mail (36.11 classes 2 and 3); other stations' commands and results with a
+`d:` are spool.
 
 A limit is refused below the held mail, because eviction over budget lets
 other people's held mail (36.11 class 2) go, and that mail is what a

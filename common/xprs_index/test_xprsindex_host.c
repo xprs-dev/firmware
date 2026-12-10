@@ -1410,6 +1410,58 @@ static void test_kind_takes_a_list(const char *dir)
     xprsindex_close(st);
 }
 
+/* The owner's order (2026-12-10): a small store (a C3) keeps what people
+ * wrote and its regulars' traffic, not visitors' beacons and other stations'
+ * commands and results. */
+static void test_small_store_keeps_people_first(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open(dir);
+    CHECK(xprsindex_ready(st), "store did not open");
+    xprsindex_set_own(st, "X3ARC1");
+    xprsindex_set_max_bytes(st, 1024u * 1024u);
+    const uint32_t day0 = 1787000000u;
+    const char *keep[] = {
+        "t:message f:X1VIS1 ts:" TS_2026 " m:hello all",
+        "t:message f:X1VIS1 d:X1AWAY ts:" TS_2026 " m:for you",
+        "t:receipt f:X1AWAY d:X1VIS1 ts:" TS_2026 " r:abcdef",
+        "t:warning f:X1VIS2 kind:fire sev:danger ts:" TS_2026 " m:fire",
+        "t:identity f:X1VIS3 ts:" TS_2026 " k:npub1xyz",
+        "t:command f:X3OTH1 d:X3ARC1 ts:" TS_2026 " cmd:history",
+    };
+    for (unsigned i = 0; i < sizeof keep / sizeof keep[0]; i++)
+        CHECK(xprsindex_add(st, keep[i], (int)strlen(keep[i]), 0, false, day0),
+              "not kept on a small store: %s", keep[i]);
+    const char *skip[] = {
+        "t:command f:X3OTH1 d:X3OTH2 ts:" TS_2026 " cmd:history since:1",
+        "t:result f:X3OTH2 d:X3OTH1 ts:" TS_2026 " code:200",
+        "t:observation f:X3OTH1 ts:" TS_2026 " uptime:5",
+    };
+    for (unsigned i = 0; i < sizeof skip / sizeof skip[0]; i++)
+        CHECK(!xprsindex_add(st, skip[i], (int)strlen(skip[i]), 0, false, day0),
+              "a visitor's station talk was kept: %s", skip[i]);
+    xprsidx_stats_t s;
+    xprsindex_stats(st, &s);
+    CHECK(s.skipped == 3, "skipped %u, wanted 3", (unsigned)s.skipped);
+
+    /* Heard on three days, X3OTH1 is a regular: its traffic is kept. */
+    char w[200];
+    for (int d = 1; d <= 3; d++) {
+        snprintf(w, sizeof w, "t:status f:X3OTH1 ts:" TS_2026 " m:day %d", d);
+        xprsindex_add(st, w, (int)strlen(w), 0, false, day0 + (uint32_t)d * 86400u);
+    }
+    const char *reg = "t:command f:X3OTH1 d:X3OTH2 ts:" TS_2026 " cmd:history since:2";
+    CHECK(xprsindex_add(st, reg, (int)strlen(reg), 0, false, day0 + 4u * 86400u),
+          "a regular's command was not kept");
+
+    /* A big store keeps everything, as before. */
+    xprsindex_set_max_bytes(st, 64u * 1024u * 1024u);
+    const char *vis = "t:result f:X3OTH9 d:X3OTH8 ts:" TS_2026 " code:200";
+    CHECK(xprsindex_add(st, vis, (int)strlen(vis), 0, false, day0),
+          "a big store refused a visitor's result");
+    xprsindex_close(st);
+}
+
 static void test_retention_priorities(const char *dir)
 {
     rm_rf(dir);
@@ -2201,6 +2253,7 @@ int main(void)
     test_evicts_on_a_full_volume(dir);
     test_verifies_what_it_stores(dir);
     test_retention_priorities(dir);
+    test_small_store_keeps_people_first(dir);
     test_declared_mail_is_the_last_to_go(dir);
     test_strangers_mail_does_not_fill_the_store(dir);
     test_standing_alerts_are_carried(dir);
