@@ -57,6 +57,14 @@ static const char *TAG = "xprsidx";
 static uint64_t xi_card_total(const char *d);
 static uint64_t xi_card_free(const char *d);
 #endif
+/* What makes written bytes survive a power cut; see the note at
+ * xi_tails_trim. The host test has nothing to sync. */
+#ifdef XPRSIDX_HOST_TEST
+#define XI_FSYNC(fp) ((void)0)
+#else
+#define XI_FSYNC(fp) fsync(fileno(fp))
+#endif
+
 
 /* One store, several tasks. The BLE task and the LAN bearer both add records,
  * and the HTTP server and the GATT server both read — all through the same
@@ -231,8 +239,26 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(xi_rec_t) == 320, "record must be 320 bytes");
 
 /*
- * The segment format records are written in now.
+ * The segment format records are written in now: v3, append-only.
  *
+ *   seg_<first>.v3   [0, 8)   xi_seghdr_t, version 3
+ *                    [8, ...) records, appended in the order they are written
+ *   seg_<first>.t3   slots x uint32: where each slot's record starts, 0 = none
+ *
+ * Nothing in a .v3 is ever written anywhere but at its end. LittleFS keeps a
+ * file as a chain whose blocks point back at the ones before, so a write near
+ * the front rewrites every block after it: v2's table at the front of the
+ * file, rewritten for each record, would have cost the whole segment per
+ * packet. The table lives in RAM while the segment is written (st->atab), is
+ * rebuilt from the records themselves when the store opens (each names its
+ * index and carries a CRC, so a power cut leaves a tail that is simply not
+ * read), and goes down beside the segment, whole, once, when it is sealed.
+ * A sealed segment whose .t3 is missing or short is walked again the same
+ * way and its .t3 written then.
+ *
+ * Segments of the older formats below stay readable and are never written:
+ *
+ * v2 (.v2):
  *   [0, 8)                 xi_seghdr_t: magic, version, slots in this segment
  *   [8, 8 + 4 * slots)     one uint32 per slot: where its record starts, 0 = none
  *   [8 + 4 * slots, ...)   records, appended in the order they are written
@@ -308,11 +334,17 @@ struct xprsidx_s {
      * there are none. Everything at or above it is the current format. */
     uint32_t legacy_end;
     uint32_t legacy_holes;    /* unfilled indices below legacy_end */
+    /* Indices from legacy_end below this live in .v2 segments, whose table
+     * sits at the front of the file; read, never written again (0: none). */
+    uint32_t v2_end;
+    uint32_t v2_holes;        /* unfilled indices of the newest .v2 */
     bool     lora_local;      /* [lora] local: LoRa counts as local too */
-    /* Bulk writing (xprsindex_restore_mail): the active segment's table
-     * entries wait here and go down in one write per segment. */
-    uint32_t *pend;
-    uint32_t pend_lo, pend_hi;
+    /* The active .v3 segment's slot -> offset table. Only ever in RAM: the
+     * segment is append-only, and the table is rebuilt from its records at
+     * open and written beside it (.t3) once, when the segment is sealed. */
+    uint32_t *atab;
+    /* The read cursor's table, for the sealed .v3 segment it holds open. */
+    uint32_t *rtab;
     uint64_t used_bytes;      /* every segment file, as the volume counts it */
     FILE    *active_fp;
     uint32_t active_first;
@@ -518,19 +550,30 @@ static bool xi_ieq(const char *a, const char *b)
     return *a == *b;
 }
 
-/* Is the segment starting at [first] one of the old fixed-format files? */
-static bool xi_is_legacy(const xprsidx_t *st, uint32_t first)
+/* The format of the segment starting at [first]: by where it falls, since
+ * every format change starts at a segment boundary. */
+enum { XI_FMT_BIN = 1, XI_FMT_V2 = 2, XI_FMT_V3 = 3 };
+static int xi_fmt(const xprsidx_t *st, uint32_t first)
 {
-    return first < st->legacy_end;
+    if (first < st->legacy_end) return XI_FMT_BIN;
+    if (first < st->v2_end) return XI_FMT_V2;
+    return XI_FMT_V3;
 }
 
 static void xi_seg_path(const xprsidx_t *st, char *out, size_t cap, uint32_t first)
 {
+    int f = xi_fmt(st, first);
     snprintf(out, cap, "%s/seg_%010u.%s", st->dir, (unsigned)first,
-             xi_is_legacy(st, first) ? "bin" : "v2");
+             f == XI_FMT_BIN ? "bin" : f == XI_FMT_V2 ? "v2" : "v3");
 }
 
-/* Bytes before the first record of a current-format segment. */
+/* The table of a sealed .v3 segment. */
+static void xi_tab_path(const xprsidx_t *st, char *out, size_t cap, uint32_t first)
+{
+    snprintf(out, cap, "%s/seg_%010u.t3", st->dir, (unsigned)first);
+}
+
+/* Bytes before the first record of a .v2 segment (header and table). */
 static uint32_t xi_hdr_bytes(const xprsidx_t *st)
 {
     return (uint32_t)sizeof(xi_seghdr_t) + st->recs * 4u;
@@ -675,17 +718,19 @@ static void xi_count_held(xprsidx_t *st)
     uint32_t n = st->next_index - st->oldest_first;
     if (st->oldest_first < st->legacy_end && n >= st->legacy_holes)
         n -= st->legacy_holes;
+    if (st->oldest_first < st->v2_end && n >= st->v2_holes)
+        n -= st->v2_holes;
     st->count = n;
 }
 
 /* Whether an open current-format segment was laid down with this store's
  * slot count. One that was not cannot be read with this store's table
  * offsets, and is treated as absent. */
-static bool xi_seg_hdr_ok(const xprsidx_t *st, FILE *f)
+static bool xi_seg_hdr_ok(const xprsidx_t *st, FILE *f, uint16_t version)
 {
     xi_seghdr_t h;
     if (fseek(f, 0, SEEK_SET) != 0 || fread(&h, sizeof h, 1, f) != 1) return false;
-    return h.magic == XI_SEG_MAGIC && h.version == 2 && h.slots == st->recs;
+    return h.magic == XI_SEG_MAGIC && h.version == version && h.slots == st->recs;
 }
 
 /* The segment a record index belongs to. */
@@ -918,11 +963,11 @@ static bool xi_slot_used(const xi_rec_t *r)
  * (docs/esp32.md, "do not probe for the end by reading past it"), and the
  * handle is either the writer's or the scan cursor every later read uses.
  */
-static bool xi_load(const xprsidx_t *st, FILE *f, uint32_t size, bool legacy,
-                    uint32_t index, xi_rec_t *out)
+static bool xi_load(const xprsidx_t *st, FILE *f, uint32_t size, int fmt,
+                    const uint32_t *tab, uint32_t index, xi_rec_t *out)
 {
     uint32_t slot = index % st->recs;
-    if (legacy) {
+    if (fmt == XI_FMT_BIN) {
         uint32_t off = slot * (uint32_t)sizeof(xi_rec_t);
         if (off + sizeof *out > size) return false;
         bool ok = fseek(f, (long)off, SEEK_SET) == 0 &&
@@ -930,11 +975,18 @@ static bool xi_load(const xprsidx_t *st, FILE *f, uint32_t size, bool legacy,
         return ok && xi_rec_is(out, index);
     }
 
-    uint32_t at = (uint32_t)sizeof(xi_seghdr_t) + slot * 4u;
     uint32_t off = 0;
-    if (at + 4u > size) return false;
-    if (fseek(f, (long)at, SEEK_SET) != 0 || fread(&off, 4, 1, f) != 1) return false;
-    if (off < xi_hdr_bytes(st) || off + sizeof(xi_vhdr_t) > size) return false;
+    if (fmt == XI_FMT_V2) {
+        uint32_t at = (uint32_t)sizeof(xi_seghdr_t) + slot * 4u;
+        if (at + 4u > size) return false;
+        if (fseek(f, (long)at, SEEK_SET) != 0 || fread(&off, 4, 1, f) != 1) return false;
+        if (off < xi_hdr_bytes(st)) return false;
+    } else {
+        if (!tab) return false;
+        off = tab[slot];
+        if (off < sizeof(xi_seghdr_t)) return false;
+    }
+    if (off + sizeof(xi_vhdr_t) > size) return false;
 
     xi_vhdr_t h;
     if (fseek(f, (long)off, SEEK_SET) != 0 || fread(&h, sizeof h, 1, f) != 1)
@@ -960,6 +1012,83 @@ static bool xi_load(const xprsidx_t *st, FILE *f, uint32_t size, bool legacy,
     out->id[sizeof out->id - 1] = '\0';
     out->from[sizeof out->from - 1] = '\0';
     out->to[sizeof out->to - 1] = '\0';
+    return true;
+}
+
+/*
+ * Walk a .v3 segment's records from the front, the way a reboot finds what
+ * the last session wrote: [tab] gets each whole record's offset, the return
+ * is where the last whole record ends, and *next is one past the highest
+ * index seen ([first] when none). The walk stops at the first record that
+ * is not whole -- wrong magic, a length out of range, bytes past the end, a
+ * CRC that fails or an index outside the segment -- which is how a power cut
+ * mid-append looks. What follows it is not trusted.
+ */
+static uint32_t xi_v3_scan(const xprsidx_t *st, FILE *f, uint32_t size,
+                           uint32_t first, uint32_t *tab, uint32_t *next)
+{
+    if (tab) memset(tab, 0, (size_t)st->recs * 4u);
+    uint32_t pos = (uint32_t)sizeof(xi_seghdr_t), hi = first;
+    char wire[XPRSIDX_WIRE_MAX + 1];
+    while (pos + sizeof(xi_vhdr_t) <= size) {
+        xi_vhdr_t h;
+        if (fseek(f, (long)pos, SEEK_SET) != 0 || fread(&h, sizeof h, 1, f) != 1) break;
+        if (h.magic != XI_REC_MAGIC || h.len == 0 || h.len > XPRSIDX_WIRE_MAX) break;
+        if (h.index < first || h.index >= first + st->recs) break;
+        uint32_t n = (uint32_t)sizeof h + h.len;
+        if (pos + n > size) break;
+        if (fread(wire, h.len, 1, f) != 1) break;
+        if (xi_vhdr_crc(&h, wire) != h.crc) break;
+        if (tab) tab[h.index - first] = pos;
+        if (h.index + 1 > hi) hi = h.index + 1;
+        pos += n;
+    }
+    if (next) *next = hi;
+    return pos;
+}
+
+/* A sealed segment's table, beside it, in one whole-file write. Synced: it
+ * is what every later read of the segment goes by. */
+static bool xi_tab_write(xprsidx_t *st, uint32_t first, const uint32_t *tab)
+{
+    char path[96];
+    xi_tab_path(st, path, sizeof path, first);
+    uint32_t old = xi_file_size(path);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        XI_LOGE("segment table %s not written (errno %d)", path, errno);
+        return false;
+    }
+    bool ok = fwrite(tab, 4, st->recs, f) == st->recs;
+    fflush(f);
+    XI_FSYNC(f);
+    fclose(f);
+    uint32_t now = st->recs * 4u;
+    st->used_bytes = st->used_bytes + now > old ? st->used_bytes + now - old : 0;
+    if (!ok) XI_LOGE("segment table %s short", path);
+    return ok;
+}
+
+/* The table of the sealed .v3 segment open on the read cursor: from its .t3,
+ * or, when that is missing or short (a power cut between sealing and the
+ * table going down), by walking the segment, writing the .t3 then. */
+static bool xi_tab_load(xprsidx_t *st, uint32_t first, FILE *seg, uint32_t size)
+{
+    if (!st->rtab) return false;
+    char path[96];
+    xi_tab_path(st, path, sizeof path, first);
+    if (xi_file_size(path) == st->recs * 4u) {
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            bool ok = fread(st->rtab, 4, st->recs, f) == st->recs;
+            fclose(f);
+            if (ok) return true;
+        }
+    }
+    XI_LOGW("segment %u: no table beside it; rebuilt from its records",
+            (unsigned)first);
+    (void)xi_v3_scan(st, seg, size, first, st->rtab, NULL);
+    (void)xi_tab_write(st, first, st->rtab);
     return true;
 }
 
@@ -990,7 +1119,8 @@ static bool xi_read_rec(xprsidx_t *st, uint32_t index, xi_rec_t *out)
      * offset, so moving the position here is safe. */
     if (st->active_fp && first == st->active_first) {
         fflush(st->active_fp);
-        return xi_load(st, st->active_fp, st->active_end, false, index, out);
+        return xi_load(st, st->active_fp, st->active_end, XI_FMT_V3, st->atab,
+                       index, out);
     }
 
     /* Anything older is read through a cursor that stays open on the segment
@@ -1023,14 +1153,16 @@ static bool xi_read_rec(xprsidx_t *st, uint32_t index, xi_rec_t *out)
         if (!st->read_fp) return false;
         /* A closed segment, so the name lookup sees its whole size. */
         st->read_size = xi_file_size(path);
-        if (!xi_is_legacy(st, first) && !xi_seg_hdr_ok(st, st->read_fp)) {
+        int fmt = xi_fmt(st, first);
+        if ((fmt != XI_FMT_BIN && !xi_seg_hdr_ok(st, st->read_fp, (uint16_t)fmt)) ||
+            (fmt == XI_FMT_V3 && !xi_tab_load(st, first, st->read_fp, st->read_size))) {
             fclose(st->read_fp);
             st->read_fp = NULL;
             st->read_missing = true;
             return false;
         }
     }
-    return xi_load(st, st->read_fp, st->read_size, xi_is_legacy(st, first),
+    return xi_load(st, st->read_fp, st->read_size, xi_fmt(st, first), st->rtab,
                    index, out);
 }
 
@@ -1221,7 +1353,7 @@ static uint32_t xi_scan_tail(xprsidx_t *st, uint32_t first)
     if (!f) return 0;
 
     uint32_t n = 0;
-    if (xi_is_legacy(st, first)) {
+    if (xi_fmt(st, first) == XI_FMT_BIN) {
         uint32_t slots = size / (uint32_t)sizeof(xi_rec_t);
         if (slots > st->recs) slots = st->recs;
         xi_rec_t r;
@@ -1236,7 +1368,7 @@ static uint32_t xi_scan_tail(xprsidx_t *st, uint32_t first)
          * this board can spare at once. */
         uint32_t hdr = xi_hdr_bytes(st);
         uint32_t win[64];
-        uint32_t slots = xi_seg_hdr_ok(st, f) ? st->recs : 0;
+        uint32_t slots = xi_seg_hdr_ok(st, f, 2) ? st->recs : 0;
         for (uint32_t i = 0; i < slots; i += 64) {
             uint32_t take = st->recs - i < 64 ? st->recs - i : 64;
             uint32_t at = (uint32_t)sizeof(xi_seghdr_t) + i * 4u;
@@ -1259,7 +1391,7 @@ static uint32_t xi_seg_slots(const char *path)
     xi_seghdr_t h;
     bool ok = fread(&h, sizeof h, 1, f) == 1;
     fclose(f);
-    if (!ok || h.magic != XI_SEG_MAGIC || h.version != 2) return 0;
+    if (!ok || h.magic != XI_SEG_MAGIC || (h.version != 2 && h.version != 3)) return 0;
     return h.slots;
 }
 
@@ -1295,7 +1427,8 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
      * sizes are a stat() each, the same order of cost as the zone pass
      * below. */
     uint32_t last_first = 0, last_v2 = 0, oldest_v2 = 0, oldest = 0, legacy_last = 0;
-    bool any = false, any_v2 = false, any_legacy = false;
+    uint32_t last_v3 = 0, oldest_v3 = 0;
+    bool any = false, any_v2 = false, any_legacy = false, any_v3 = false;
     DIR *d = opendir(st->dir);
     if (d) {
         struct dirent *de;
@@ -1303,23 +1436,31 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
             if (strncmp(de->d_name, "seg_", 4) != 0) continue;
             char *end = NULL;
             uint32_t first = (uint32_t)strtoul(de->d_name + 4, &end, 10);
-            bool legacy = end && strcmp(end, ".bin") == 0;
-            if (!legacy && !(end && strcmp(end, ".v2") == 0)) continue;
+            if (!end) continue;
             char path[96];
-            snprintf(path, sizeof path, "%s/seg_%010u.%s", st->dir,
-                     (unsigned)first, legacy ? "bin" : "v2");
+            snprintf(path, sizeof path, "%s/seg_%010u%.4s", st->dir, (unsigned)first, end);
+            /* A sealed segment's table: its bytes count, it is not a segment. */
+            if (strcmp(end, ".t3") == 0) { st->used_bytes += xi_file_size(path); continue; }
+            int fmt = strcmp(end, ".bin") == 0 ? XI_FMT_BIN
+                    : strcmp(end, ".v2") == 0  ? XI_FMT_V2
+                    : strcmp(end, ".v3") == 0  ? XI_FMT_V3 : 0;
+            if (!fmt) continue;
             st->used_bytes += xi_file_size(path);
             st->nseg++;
             if (!any || first > last_first) last_first = first;
             if (!any || first < oldest) oldest = first;
             any = true;
-            if (legacy) {
+            if (fmt == XI_FMT_BIN) {
                 if (!any_legacy || first > legacy_last) legacy_last = first;
                 any_legacy = true;
-            } else {
+            } else if (fmt == XI_FMT_V2) {
                 if (!any_v2 || first > last_v2) last_v2 = first;
                 if (!any_v2 || first < oldest_v2) oldest_v2 = first;
                 any_v2 = true;
+            } else {
+                if (!any_v3 || first > last_v3) last_v3 = first;
+                if (!any_v3 || first < oldest_v3) oldest_v3 = first;
+                any_v3 = true;
             }
         }
         closedir(d);
@@ -1333,14 +1474,18 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
         /* Old segments map an index to its file by 4096, and so does every
          * segment made while they were on the volume. */
         st->recs = XI_RECS_PER_SEG;
-    } else if (any_v2) {
+    } else if (any_v2 || any_v3) {
+        /* The newest segment's header, else the oldest's (the newest was
+         * cut off before its header was down). */
+        const char *ext = any_v3 ? "v3" : "v2";
+        uint32_t newest = any_v3 ? last_v3 : last_v2;
+        uint32_t oldest_c = any_v3 ? oldest_v3 : oldest_v2;
         char path[96];
-        snprintf(path, sizeof path, "%s/seg_%010u.v2", st->dir, (unsigned)last_v2);
+        snprintf(path, sizeof path, "%s/seg_%010u.%s", st->dir, (unsigned)newest, ext);
         uint32_t on_disk = xi_seg_slots(path);
         if (on_disk < XI_RECS_MIN) {
-            /* The newest was cut off before its header was down. */
-            snprintf(path, sizeof path, "%s/seg_%010u.v2", st->dir,
-                     (unsigned)oldest_v2);
+            snprintf(path, sizeof path, "%s/seg_%010u.%s", st->dir,
+                     (unsigned)oldest_c, ext);
             on_disk = xi_seg_slots(path);
         }
         if (on_disk >= XI_RECS_MIN && on_disk != st->recs) {
@@ -1350,28 +1495,112 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
         }
     }
     if (any_legacy) st->legacy_end = legacy_last + XI_RECS_PER_SEG;
+    if (any_v2) {
+        st->v2_end = last_v2 + st->recs;
+        /* The newest .v2 cut off before its header was down, or laid down
+         * with another slot count: nothing in it can be read, and it used to
+         * be started over in place. It is never written again now, so it
+         * goes, and the first .v3 takes its place. */
+        char path[96];
+        snprintf(path, sizeof path, "%s/seg_%010u.v2", st->dir, (unsigned)last_v2);
+        FILE *f = fopen(path, "rb");
+        bool ok = f && xi_seg_hdr_ok(st, f, 2);
+        if (f) fclose(f);
+        if (!ok) {
+            uint32_t size = xi_file_size(path);
+            XI_LOGW("segment %s: not this store's layout; dropped", path);
+            unlink(path);
+            st->used_bytes = st->used_bytes > size ? st->used_bytes - size : 0;
+            st->nseg--;
+            st->v2_end = last_v2;
+            if (last_v2 == oldest_v2) {
+                any_v2 = false;                   /* it was the only one */
+            } else {
+                last_v2 -= st->recs;              /* the one before it */
+            }
+            if (last_first == last_v2 + st->recs && !any_v3) {
+                /* It was the newest of all: the newest is now whatever
+                 * comes before it. */
+                last_first = any_v2 ? last_v2 : (any_legacy ? legacy_last : 0);
+                any = any_v2 || any_legacy;
+                if (!any) oldest = 0;
+            }
+        }
+    }
+
+    /* The two tables, PSRAM first: a C3's 256 slots are 1 KB each, a card's
+     * few thousand are tens of KB and belong in PSRAM where there is some. */
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    st->atab = heap_caps_calloc(st->recs, 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    st->rtab = heap_caps_calloc(st->recs, 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+    if (!st->atab) st->atab = calloc(st->recs, 4);
+    if (!st->rtab) st->rtab = calloc(st->recs, 4);
+    if (!st->atab || !st->rtab) {
+        XI_LOGE("no memory for the segment tables (%u slots)", (unsigned)st->recs);
+        free(st->atab);
+        free(st->rtab);
+        free(st);
+        return NULL;
+    }
 
     if (any) {
-        uint32_t tail = xi_scan_tail(st, last_first);
-        /* The indices the newest old segment never filled are holes; they
-         * are not records held. */
+        /* The indices the newest segment of an old format never filled are
+         * holes, not records held; new records start at the next boundary,
+         * in a .v3. */
         if (any_legacy) {
-            uint32_t lt = legacy_last == last_first ? tail
-                                                    : xi_scan_tail(st, legacy_last);
+            uint32_t lt = xi_scan_tail(st, legacy_last);
             st->legacy_holes = st->legacy_end - (legacy_last + lt);
         }
-        st->next_index = last_first + tail;
-        /*
-         * The newest segment is the old format: it is never appended to, so
-         * the store carries on in a new segment at the next boundary. The
-         * indices left over in the old one are holes, which every reader
-         * already survives; the records in it are read as they always were
-         * and go when eviction reaches them.
-         */
-        if (xi_is_legacy(st, last_first) && st->next_index < st->legacy_end) {
-            XI_LOGI("old fixed-size segments end at %u; new records start there",
-                    (unsigned)st->legacy_end);
-            st->next_index = st->legacy_end;
+        if (any_v2) {
+            uint32_t vt = xi_scan_tail(st, last_v2);
+            st->v2_holes = st->v2_end - (last_v2 + vt);
+        }
+        /* With the newest .v2 dropped the new records start at v2_end
+         * (where it stood), not after the old segment before it. */
+        if (xi_fmt(st, last_first) == XI_FMT_V3) {
+            /* The newest segment is the one being written: its table is
+             * rebuilt from its records, and it is held open so the next
+             * record is appended where the last whole one ends. Anything
+             * after that (a power cut mid-append) is cut off. A .t3 beside
+             * it is stale by definition and goes; sealing writes it again. */
+            char path[96], tpath[96];
+            xi_seg_path(st, path, sizeof path, last_first);
+            xi_tab_path(st, tpath, sizeof tpath, last_first);
+            uint32_t tsize = xi_file_size(tpath);
+            if (tsize && unlink(tpath) == 0)
+                st->used_bytes = st->used_bytes > tsize ? st->used_bytes - tsize : 0;
+            uint32_t size = xi_file_size(path);
+            FILE *f = fopen(path, "r+b");
+            uint32_t next = last_first, end = 0;
+            if (f && size >= sizeof(xi_seghdr_t) && xi_seg_hdr_ok(st, f, 3)) {
+                end = xi_v3_scan(st, f, size, last_first, st->atab, &next);
+                if (end < size) {
+                    XI_LOGW("segment %u: %u byte(s) after its last whole record cut off",
+                            (unsigned)last_first, (unsigned)(size - end));
+                    fflush(f);
+                    if (ftruncate(fileno(f), (off_t)end) == 0)
+                        st->used_bytes = st->used_bytes > size - end
+                                       ? st->used_bytes - (size - end) : 0;
+                }
+                st->active_fp = f;
+                st->active_first = last_first;
+                st->active_end = end;
+            } else if (f) {
+                /* Cut off before its header was down: the writer lays it
+                 * down again when it gets there. */
+                fclose(f);
+            }
+            st->next_index = next;
+        } else {
+            st->next_index = last_first + xi_scan_tail(st, last_first);
+            if (xi_fmt(st, last_first) == XI_FMT_BIN && st->next_index < st->legacy_end)
+                st->next_index = st->legacy_end;
+            if (xi_fmt(st, last_first) == XI_FMT_V2 && st->next_index < st->v2_end)
+                st->next_index = st->v2_end;
+            if (st->v2_end && st->next_index < st->v2_end) st->next_index = st->v2_end;
+            XI_LOGI("older segments end at %u; new records start there in .v3",
+                    (unsigned)st->next_index);
         }
         st->written_end = st->next_index;
     }
@@ -1450,6 +1679,9 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
                                 &st->writer, XPRS_WORK_CORE) != pdPASS) {
         XI_LOGW("writer task failed to start — nothing will reach the card");
         st->ready = false;
+        if (st->active_fp) fclose(st->active_fp);
+        free(st->atab);
+        free(st->rtab);
         free(st);
         return NULL;
     }
@@ -2197,11 +2429,7 @@ static uint64_t xi_used_bytes(const xprsidx_t *st)
  * so any reopen inside the test reads what was written. Every assertion keeps
  * its meaning; only the durability guarantee, which no host test can exercise,
  * is dropped. */
-#ifdef XPRSIDX_HOST_TEST
-#define XI_FSYNC(fp) ((void)0)
-#else
-#define XI_FSYNC(fp) fsync(fileno(fp))
-#endif
+/* (XI_FSYNC is defined near the top of the file.) */
 
 /*
  * Drop the entries of each type tail that point below the oldest kept record.
@@ -2305,7 +2533,7 @@ static bool xi_volume_tight(const xprsidx_t *st)
     return xi_card_free(st->dir) < floor;
 }
 
-static void xi_pend_flush(xprsidx_t *st);   /* below, with the writer */
+static void xi_active_close(xprsidx_t *st, bool seal);   /* below, with the writer */
 static void xi_sync(xprsidx_t *st);         /* below, with the queries */
 
 /* Is a clear (xprsindex_clear_others) due to retire the oldest segment now?
@@ -2514,10 +2742,9 @@ static bool xi_evict_begin(xprsidx_t *st)
         /* A clear retires the segment being written too: close it, and the
          * next record (a carried one, or the next heard) starts the
          * segment the clear numbered from. */
-        xi_pend_flush(st);
         xi_zone_flush(st);
-        if (st->active_fp) fclose(st->active_fp);
-        st->active_fp = NULL;
+        /* Sealed: carry-forward reads it back through the cursor. */
+        xi_active_close(st, true);
         st->active_first = xi_seg_of(st, st->next_index);
         if (st->active_first == first) {             /* cannot happen: the clear rolled */
             st->purge_upto = st->purge_wait = 0;
@@ -2555,8 +2782,14 @@ static bool xi_evict_begin(xprsidx_t *st)
     st->ev.first = first;
     st->ev.seg_end = first + st->recs;
     st->ev.i = first;
-    /* The size BEFORE anything is carried: what deleting it gives back. */
+    /* The size BEFORE anything is carried: what deleting it gives back,
+     * its table included. */
     st->ev.seg_size = xi_file_size(path);
+    {
+        char tpath[96];
+        xi_tab_path(st, tpath, sizeof tpath, first);
+        st->ev.seg_size += xi_file_size(tpath);
+    }
     uint32_t now = (uint32_t)time(NULL);
     st->ev.now = now < 1700000000u ? 0 : now;
     /* What the store will hold once this segment is gone. If that is still
@@ -2583,6 +2816,11 @@ static void xi_evict_finish(xprsidx_t *st)
         st->sync_now = false;
     }
     unlink(path);
+    {
+        char tpath[96];
+        xi_tab_path(st, tpath, sizeof tpath, first);
+        unlink(tpath);                    /* a .v3's table; nothing for the others */
+    }
     st->nseg--;
     st->used_bytes = st->used_bytes > st->ev.seg_size ? st->used_bytes - st->ev.seg_size : 0;
     /* The next-lowest segment becomes the oldest. Probed with stat() rather
@@ -2843,6 +3081,20 @@ bool xprsindex_clearing(const xprsidx_t *st)
     return st && st->purge_upto != 0;
 }
 
+#ifdef XPRSIDX_HOST_TEST
+void xprsindex_set_volinfo(xprsindex_volinfo_fn fn) { (void)fn; }
+#else
+static xprsindex_volinfo_fn s_volinfo;
+void xprsindex_set_volinfo(xprsindex_volinfo_fn fn) { s_volinfo = fn; }
+/* The volume's size and free space, by whatever filesystem it is. */
+static bool xi_volinfo(const char *mount, uint64_t *total, uint64_t *freeb)
+{
+    if (!mount) return false;
+    if (s_volinfo) return s_volinfo(mount, total, freeb);
+    return esp_vfs_fat_info(mount, total, freeb) == ESP_OK;
+}
+#endif
+
 uint64_t xprsindex_budget(const char *mount, uint64_t base, bool always_on)
 {
 #ifdef XPRSIDX_HOST_TEST
@@ -2857,12 +3109,12 @@ uint64_t xprsindex_budget(const char *mount, uint64_t base, bool always_on)
          * The Heltec V3's 3.8 MB volume was given 10 MB, so by design it
          * ran to zero free -- and a zero-free volume cannot roll a segment,
          * so eviction never got the chance to make room. */
-        if (!mount || esp_vfs_fat_info(mount, &total, &freeb) != ESP_OK || !total)
+        if (!xi_volinfo(mount, &total, &freeb) || !total)
             return base;
         uint64_t cap = total - total / 5u;
         return cap < base ? cap : base;
     }
-    if (!mount || esp_vfs_fat_info(mount, &total, &freeb) != ESP_OK || !total) {
+    if (!xi_volinfo(mount, &total, &freeb) || !total) {
         XI_LOGW("always-on: cannot size %s, keeping the %llu MB budget",
                 mount ? mount : "(null)",
                 (unsigned long long)(base / (1024u * 1024u)));
@@ -2925,8 +3177,10 @@ void xprsindex_close(xprsidx_t *st)
     xi_zone_flush(st);
     xi_tail_close(st);
     xi_read_close(st);
-    if (st->active_fp) fclose(st->active_fp);
+    xi_active_close(st, false);
     XI_UNLOCK(st);
+    free(st->atab);
+    free(st->rtab);
     free(st);
 }
 
@@ -3178,40 +3432,33 @@ static int xi_add_locked(xprsidx_t *st, const char *wire, int len,
 
 /* The half that touches the card. Runs on the writer task (or, on the host,
  * straight from xi_add_locked). The lock is already held. */
-/* Lay a new segment down: header and a zeroed offset table, written out in
- * full so no slot of it is ever bytes the file never covered. */
+/* Lay a new .v3 segment down: its header, synced at once. FatFs writes a
+ * file's size to its directory entry only on sync or close, so a reset
+ * before then leaves an empty file and the next boot cannot read the slot
+ * count from it (a T-Deck reset a minute after its first update). */
 static bool xi_seg_init(xprsidx_t *st, FILE *f)
 {
-    xi_seghdr_t h = { XI_SEG_MAGIC, 2, (uint16_t)st->recs };
+    xi_seghdr_t h = { XI_SEG_MAGIC, 3, (uint16_t)st->recs };
     if (fseek(f, 0, SEEK_SET) != 0 || fwrite(&h, sizeof h, 1, f) != 1) return false;
-    static const uint32_t zeros[64];
-    for (uint32_t i = 0; i < st->recs; i += 64) {
-        uint32_t take = st->recs - i < 64 ? st->recs - i : 64;
-        if (fwrite(zeros, 4, take, f) != take) return false;
-    }
-    /* Synced now, not at the next periodic sync: FatFs writes a file's size
-     * to its directory entry only on sync or close, so a reset before then
-     * leaves an empty file, and the next boot cannot read the slot count
-     * from it. Seen on a T-Deck reset a minute after its first update. */
     fflush(f);
     XI_FSYNC(f);
     return true;
 }
 
-/* Put the table entries a bulk write has been holding into the active
- * segment, in one write. */
-static void xi_pend_flush(xprsidx_t *st)
+/* Stop writing the active segment. [seal]: it is done with (the writer
+ * moved on, or a clear retires it), so its table goes down beside it, after
+ * the records it points at are on the card. Without [seal] (the store is
+ * closing) the table is left to be rebuilt from the records at the next
+ * open, where this segment is still the one being written. */
+static void xi_active_close(xprsidx_t *st, bool seal)
 {
-    if (!st->pend || !st->active_fp || st->pend_hi <= st->pend_lo) return;
-    uint32_t at = (uint32_t)sizeof(xi_seghdr_t) + st->pend_lo * 4u;
-    uint32_t n = st->pend_hi - st->pend_lo;
-    if (fseek(st->active_fp, (long)at, SEEK_SET) != 0 ||
-        fwrite(st->pend + st->pend_lo, 4, n, st->active_fp) != n)
-        XI_LOGE("bulk: %u table entries not written", (unsigned)n);
+    if (!st->active_fp) return;
     fflush(st->active_fp);
-    memset(st->pend, 0, (size_t)st->recs * 4u);
-    st->pend_lo = st->recs;
-    st->pend_hi = 0;
+    XI_FSYNC(st->active_fp);
+    fclose(st->active_fp);
+    st->active_fp = NULL;
+    if (seal) (void)xi_tab_write(st, st->active_first, st->atab);
+    memset(st->atab, 0, (size_t)st->recs * 4u);
 }
 
 static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
@@ -3220,55 +3467,54 @@ static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
     int code = r.type;
 
     uint32_t seg_first = xi_seg_of(st, r.index);
-    /* Old fixed-format segments are read, never written: the store opens
-     * past them, so only a bug could get here. */
-    if (xi_is_legacy(st, seg_first)) return false;
+    /* Older formats are read, never written: the store opens past them, so
+     * only a bug could get here. */
+    if (xi_fmt(st, seg_first) != XI_FMT_V3) return false;
     if (r.len == 0 || r.len > XPRSIDX_WIRE_MAX) return false;
     if (!st->active_fp || st->active_first != seg_first) {
-        xi_pend_flush(st);
-        if (st->active_fp) fclose(st->active_fp);
+        xi_active_close(st, true);
         if (st->read_first == seg_first) xi_read_close(st);
         char path[96];
         xi_seg_path(st, path, sizeof path, seg_first);
         /* Closed everywhere else, so stat() sees the whole file. */
         uint32_t size = xi_file_size(path);
-        st->active_fp = fopen(path, "r+b");
-        bool fresh = false;
-        if (!st->active_fp) {
-            st->active_fp = fopen(path, "w+b");
-            if (st->active_fp) st->nseg++;
-            fresh = true;
-        } else if (size < xi_hdr_bytes(st) || !xi_seg_hdr_ok(st, st->active_fp)) {
-            /* Created and cut off before its table was down, or laid down
-             * with another slot count, which this store cannot read: its
-             * table is zeroed again and what it held is lost. */
-            if (size >= sizeof(xi_seghdr_t))
-                XI_LOGW("segment %s: not this store's layout; starting it again",
-                        path);
-            st->used_bytes = st->used_bytes > size ? st->used_bytes - size : 0;
-            size = 0;
-            fresh = true;
-        }
-        st->active_first = seg_first;
-        if (!st->active_fp) return false;
-        if (fresh) {
-            if (!xi_seg_init(st, st->active_fp)) {
-                XI_LOGE("segment %s: could not lay down its table (size %u, errno %d)",
-                        path, (unsigned)size, errno);
-                fclose(st->active_fp);
-                st->active_fp = NULL;
+        FILE *f = fopen(path, "r+b");
+        uint32_t end = 0;
+        if (f && size >= sizeof(xi_seghdr_t) && xi_seg_hdr_ok(st, f, 3)) {
+            /* One that is already there (a clear's restart, or a segment
+             * this store is reopened into): carry on after its last whole
+             * record, its table rebuilt from them. */
+            end = xi_v3_scan(st, f, size, seg_first, st->atab, NULL);
+        } else {
+            /* New, or cut off before its header was down, or laid down with
+             * another slot count, which this store cannot read: started
+             * again, and what it held is lost. */
+            if (f) {
+                if (size >= sizeof(xi_seghdr_t))
+                    XI_LOGW("segment %s: not this store's layout; starting it again", path);
+                fclose(f);
+                st->used_bytes = st->used_bytes > size ? st->used_bytes - size : 0;
+            } else {
+                st->nseg++;
+            }
+            f = fopen(path, "w+b");
+            if (!f || !xi_seg_init(st, f)) {
+                XI_LOGE("segment %s: could not be created (errno %d)", path, errno);
+                if (f) fclose(f);
+                st->active_first = seg_first;
                 return false;
             }
-            st->used_bytes += xi_hdr_bytes(st) > size ? xi_hdr_bytes(st) - size : 0;
-            size = xi_hdr_bytes(st);
+            memset(st->atab, 0, (size_t)st->recs * 4u);
+            end = (uint32_t)sizeof(xi_seghdr_t);
+            st->used_bytes += end;
         }
-        st->active_end = size;
+        st->active_fp = f;
+        st->active_first = seg_first;
+        st->active_end = end;
     }
     if (!st->active_fp) return false;
 
-    /* The record, then the table entry that points at it: a power cut
-     * between the two leaves bytes nothing points at, never an entry that
-     * points at nothing yet. */
+    /* The record: header and wire in one append. */
     uint8_t buf[sizeof(xi_vhdr_t) + XPRSIDX_WIRE_MAX];
     xi_vhdr_t h;
     memset(&h, 0, sizeof h);
@@ -3288,22 +3534,12 @@ static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec)
     memcpy(buf + sizeof h, r.wire, r.len);
     uint32_t n = (uint32_t)sizeof h + r.len;
 
+    /* Appended, always: the one write a record costs. Its place goes into
+     * the RAM table after the bytes are written. */
     uint32_t off = st->active_end;
     if (fseek(st->active_fp, (long)off, SEEK_SET) != 0) return false;
     if (fwrite(buf, n, 1, st->active_fp) != 1) return false;
-    uint32_t slot = r.index % st->recs;
-    if (st->pend) {
-        /* Two sectors a record otherwise -- the bytes and the table entry --
-         * and on flash each is an erase. */
-        st->pend[slot] = off;
-        if (slot < st->pend_lo) st->pend_lo = slot;
-        if (slot + 1 > st->pend_hi) st->pend_hi = slot + 1;
-    } else {
-        uint32_t at = (uint32_t)sizeof(xi_seghdr_t) + slot * 4u;
-        if (fseek(st->active_fp, (long)at, SEEK_SET) != 0) return false;
-        if (fwrite(&off, 4, 1, st->active_fp) != 1) return false;
-        fflush(st->active_fp);
-    }
+    st->atab[r.index % st->recs] = off;
     st->active_end += n;
     st->used_bytes += n;
     if (r.index + 1 > st->written_end) st->written_end = r.index + 1;
@@ -4223,12 +4459,6 @@ uint32_t xprsindex_restore_mail(xprsidx_t *st, const uint8_t *buf, size_t len)
     uint32_t n = 0;
     size_t at = 0;
     XI_LOCK(st);
-#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
-    st->pend = heap_caps_calloc(st->recs, 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#endif
-    if (!st->pend) st->pend = calloc(st->recs, 4);   /* else one write a record */
-    st->pend_lo = st->recs;
-    st->pend_hi = 0;
     while (at < len) {
         uint8_t kind = buf[at];
         if (kind == 'D' && at + 2 <= len) {
@@ -4280,9 +4510,6 @@ uint32_t xprsindex_restore_mail(xprsidx_t *st, const uint8_t *buf, size_t len)
             break;
         }
     }
-    xi_pend_flush(st);
-    free(st->pend);
-    st->pend = NULL;
     if (st->decl_dirty) xi_decl_save(st);
     if (st->served_dirty) xi_served_save(st);
     xi_count_held(st);
@@ -4312,7 +4539,7 @@ void xprsindex_stats(xprsidx_t *st, xprsidx_stats_t *out)
 }
 
 #ifndef XPRSIDX_HOST_TEST
-/* esp_vfs_fat_info() wants the MOUNT POINT ("/sdcard"), not the store's own
+/* The volume info wants the MOUNT POINT ("/sdcard"), not the store's own
  * directory below it, and returns ESP_ERR_INVALID_STATE for anything deeper. */
 static void xi_mount_of(const char *d, char *out, size_t cap)
 {
@@ -4328,14 +4555,14 @@ static uint64_t xi_card_total(const char *d)
 {
     char mnt[32]; xi_mount_of(d, mnt, sizeof mnt);
     uint64_t tot = 0, fre = 0;
-    if (esp_vfs_fat_info(mnt, &tot, &fre) != ESP_OK) return 0;
+    if (!xi_volinfo(mnt, &tot, &fre)) return 0;
     return tot;
 }
 static uint64_t xi_card_free(const char *d)
 {
     char mnt[32]; xi_mount_of(d, mnt, sizeof mnt);
     uint64_t tot = 0, fre = 0;
-    if (esp_vfs_fat_info(mnt, &tot, &fre) != ESP_OK) return 0;
+    if (!xi_volinfo(mnt, &tot, &fre)) return 0;
     return fre;
 }
 #endif

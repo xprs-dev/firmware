@@ -642,3 +642,11 @@ reuse potential.
   serving order) rather than a new list of types.
 - `xi_is_letter(type)`: message, receipt, reaction: what is carried as mail.
   A `d:` alone does not make a record mail.
+- `xi_v3_scan(st, f, size, first, tab, &next)` (`xprsindex.c`): walk an
+  append-only file of self-describing records (magic, own index, length,
+  CRC) from the front, stopping at the first one that is not whole. The
+  pattern for any store on LittleFS: append only, keep the lookup table in
+  RAM, rebuild it by this walk at open, write it beside the data once when
+  the file is finished. Never write near the front of a big file there.
+- `xprsindex_set_volinfo(fn)`: the one way the index learns a volume's size
+  and free space; a store on a non-FAT volume sets it before opening.

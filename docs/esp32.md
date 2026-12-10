@@ -406,8 +406,19 @@ Two consequences worth building around:
 
 A record is a **56-byte header plus the packet's own bytes** (at most 250),
 so 306 bytes at the very most and typically 150 to 200. A segment
-(`seg_<first>.v2`) is an 8-byte header, a table of one 4-byte offset per
-slot, then the records, appended. The slot count follows the budget
+(`seg_<first>.v3`) is an 8-byte header and then the records, and nothing in
+it is ever written but at its end. Where each slot's record starts is a
+table of one 4-byte offset per slot: in RAM while the segment is written
+(rebuilt from the records themselves when the store opens, each naming its
+index and carrying a CRC, so whatever a power cut left half-written at the
+end is cut off), and in `seg_<first>.t3` beside it, written whole once when
+the segment is sealed. That is what LittleFS needs (2026-12-10): it keeps a
+file as a chain of blocks that point back at the ones before, so the v2
+layout -- the same table at the FRONT of the segment, rewritten for every
+record -- would have rewritten the whole segment per packet. `.v2` segments
+(table at the front) are still read and never written again; a store that
+finds one starts its records in a `.v3` at the next boundary, and a newest
+`.v2` cut off before its header was down is dropped. The slot count follows the budget
 (`xprsindex_seg_records`): the most, up to 4096, for which a segment of
 full-size packets is at most an eighth of the budget, and never under 256.
 That is 256 on the 832 KB boards (C3 mini, generic) and the e-paper's 704 KB

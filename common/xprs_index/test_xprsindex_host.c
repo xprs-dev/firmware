@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -403,11 +404,11 @@ static void test_a_hole_is_not_a_record(const char *dir)
           "first record not stored");
     xprsindex_close(st);
 
-    /* Slot 1: a table entry pointing at bytes that are not a record --
-     * appended log text, the way a cluster holding the rotated log reads.
-     * Slot 2: an entry a power cut left pointing past the end of the file. */
+    /* After the record: bytes that are not one -- log text, the way a
+     * cluster holding the rotated log reads at the end of a segment that a
+     * power cut left longer than what was written into it. */
     char path[256];
-    snprintf(path, sizeof path, "%s/seg_%010u.v2", dir, 0u);
+    snprintf(path, sizeof path, "%s/seg_%010u.v3", dir, 0u);
     FILE *f = fopen(path, "r+b");
     CHECK(f != NULL, "no segment to punch");
     if (f) {
@@ -416,13 +417,7 @@ static void test_a_hole_is_not_a_record(const char *dir)
             "I (239679) wifi:state: run -> init (0)\n"
             "W (241788) health: station up: http api+ lan bearer+\n";
         fseek(f, 0, SEEK_END);
-        uint32_t at = (uint32_t)ftell(f);
         fwrite(junk, sizeof junk - 1, 1, f);
-        fseek(f, 8 + 1 * 4, SEEK_SET);
-        fwrite(&at, 4, 1, f);
-        uint32_t past = at + 100000u;
-        fseek(f, 8 + 2 * 4, SEEK_SET);
-        fwrite(&past, 4, 1, f);
         fclose(f);
     }
 
@@ -1565,7 +1560,9 @@ static void test_records_take_only_their_bytes(const char *dir)
 
     xprsidx_stats_t s;
     xprsindex_stats(st, &s);
-    const uint64_t expect = 8u + 256u * 4u + 101u * 56u + wire;
+    /* The segment's table is not in it (v3): it is written beside it, once,
+     * when the segment is sealed, and this one is still being written. */
+    const uint64_t expect = 8u + 101u * 56u + wire;
     CHECK(s.used_bytes == expect, "used %llu bytes, expected %llu",
           (unsigned long long)s.used_bytes, (unsigned long long)expect);
     CHECK(s.used_bytes * 2 < 101u * 320u,
@@ -1747,7 +1744,7 @@ static void test_old_segments_still_read(const char *dir)
     CHECK(ss.count == 5, "held after a reopen: %u", (unsigned)ss.count);
 
     /* Over budget: the old segment is the oldest, so it is the one to go. */
-    xprsindex_set_max_bytes(st, 4096);
+    xprsindex_set_max_bytes(st, 1000);   /* the old segment alone is 960 */
     const char *n3 = "t:info f:X1NEW3 ts:" TS_2026 " m:trigger";
     xprsindex_add(st, n3, (int)strlen(n3), 0, false, 0);
     CHECK(!xprsindex_get(st, 1, &r), "the old segment was not evicted");
@@ -1830,7 +1827,7 @@ static void test_torn_newest_keeps_the_slot_count(const char *dir)
     }
     xprsindex_close(st);
     char path[256];
-    snprintf(path, sizeof path, "%s/seg_%010u.v2", dir, 256u);
+    snprintf(path, sizeof path, "%s/seg_%010u.v3", dir, 256u);
     FILE *f = fopen(path, "w");   /* truncated to nothing */
     if (f) fclose(f);
     st = xprsindex_open2(dir, 2048);
@@ -2229,6 +2226,311 @@ static void test_limit_spares_the_owners(const char *dir)
     xprsindex_close(st);
 }
 
+/* ── v3: append-only segments (LittleFS) ──────────────────────────────── */
+
+static uint64_t v3_fsize(const char *dir, const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    struct stat sb;
+    return stat(path, &sb) == 0 ? (uint64_t)sb.st_size : 0;
+}
+static int v3_exists(const char *dir, uint32_t first, const char *ext)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/seg_%010u.%s", dir, (unsigned)first, ext);
+    struct stat sb;
+    return stat(path, &sb) == 0;
+}
+/* A query flushes what stdio still holds of the active segment, so a stat()
+ * sees what the store counts. */
+static void v3_flush(xprsidx_t *st)
+{
+    collect_t c = { 0 };
+    xprsidx_query_t q = { .type = -1, .limit = 1, .trusted = true };
+    (void)xprsindex_query(st, &q, collect, &c);
+}
+/* Every seg_ file's bytes, as the store should count them. */
+static uint64_t v3_seg_bytes(const char *dir)
+{
+    uint64_t sum = 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL)
+        if (strncmp(de->d_name, "seg_", 4) == 0) sum += v3_fsize(dir, de->d_name);
+    closedir(d);
+    return sum;
+}
+static int v3_add_n(xprsidx_t *st, int from, int to, const char *tag)
+{
+    char w[128];
+    int ok = 0;
+    for (int i = from; i < to; i++) {
+        int n = snprintf(w, sizeof w, "t:info f:X1VTRE ts:" TS_2026 " m:%s %d.", tag, i);
+        ok += xprsindex_add(st, w, n, 0, false, 0) ? 1 : 0;
+    }
+    return ok;
+}
+static int v3_is(xprsidx_t *st, uint32_t i, const char *tag, int num)
+{
+    xprsidx_rec_t r;
+    char want[64];
+    snprintf(want, sizeof want, "m:%s %d.", tag, num);
+    return xprsindex_get(st, i, &r) && strstr(r.wire, want) != NULL;
+}
+
+/* Written, closed, opened again: the table of the segment being written is
+ * rebuilt from its records, the sealed ones have theirs beside them, and
+ * nothing of a table is inside a .v3. */
+static void test_v3_reopen_rebuilds_the_table(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    CHECK(v3_add_n(st, 0, 600, "r") == 600, "600 records not stored");
+    xprsindex_close(st);
+    CHECK(v3_exists(dir, 0, "v3") && v3_exists(dir, 0, "t3") &&
+          v3_exists(dir, 256, "v3") && v3_exists(dir, 256, "t3") &&
+          v3_exists(dir, 512, "v3") && !v3_exists(dir, 512, "t3"),
+          "sealed segments need a .t3 beside them, the active one none");
+    CHECK(!v3_exists(dir, 0, "v2"), "a .v2 was written");
+    char name[64];
+    snprintf(name, sizeof name, "seg_%010u.t3", 0u);
+    CHECK(v3_fsize(dir, name) == 256u * 4u, "a .t3 is %llu bytes",
+          (unsigned long long)v3_fsize(dir, name));
+
+    st = xprsindex_open2(dir, 256);
+    CHECK(xprsindex_latest_index(st) == 599, "latest after reopen %u",
+          (unsigned)xprsindex_latest_index(st));
+    int bad = 0;
+    for (int i = 0; i < 600; i++) if (!v3_is(st, (uint32_t)i, "r", i)) bad++;
+    CHECK(bad == 0, "%d of 600 records did not read back after a reopen", bad);
+    xprsidx_stats_t ss;
+    xprsindex_stats(st, &ss);
+    CHECK(ss.count == 600, "held %u", (unsigned)ss.count);
+    CHECK(ss.used_bytes == v3_seg_bytes(dir), "counted %llu bytes, the files hold %llu",
+          (unsigned long long)ss.used_bytes, (unsigned long long)v3_seg_bytes(dir));
+    CHECK(v3_add_n(st, 600, 601, "r") == 1 && xprsindex_latest_index(st) == 600 &&
+          v3_is(st, 600, "r", 600), "the next record after a reopen");
+    xprsindex_close(st);
+}
+
+/* A power cut mid-append: the segment ends in half a record, or longer
+ * than what was written into it. Every whole record before stays, the store
+ * carries on where the last whole one ends, and the tail is cut off. */
+static void test_v3_torn_tail(const char *dir)
+{
+    char path[512];
+    for (int garbage = 0; garbage < 2; garbage++) {
+        rm_rf(dir);
+        xprsidx_t *st = xprsindex_open2(dir, 256);
+        v3_add_n(st, 0, 10, "t");
+        xprsindex_close(st);
+        snprintf(path, sizeof path, "%s/seg_%010u.v3", dir, 0u);
+        struct stat sb;
+        stat(path, &sb);
+        if (garbage) {
+            FILE *f = fopen(path, "ab");
+            static const unsigned char g[] = { 0xA7, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3, 4,
+                                               0, 0, 0, 0, 0, 0, 0, 0, 0x5A, 0x5A };
+            if (f) { fwrite(g, sizeof g, 1, f); fclose(f); }
+        } else {
+            if (truncate(path, sb.st_size - 20) != 0) CHECK(0, "truncate");
+        }
+        st = xprsindex_open2(dir, 256);
+        int whole = garbage ? 10 : 9;
+        int bad = 0;
+        for (int i = 0; i < whole; i++) if (!v3_is(st, (uint32_t)i, "t", i)) bad++;
+        CHECK(bad == 0, "torn %s: %d whole record(s) lost", garbage ? "garbage" : "cut", bad);
+        CHECK(xprsindex_latest_index(st) == (uint32_t)whole - 1, "torn %s: latest %u",
+              garbage ? "garbage" : "cut", (unsigned)xprsindex_latest_index(st));
+        struct stat after;
+        stat(path, &after);
+        CHECK(garbage ? after.st_size == sb.st_size : after.st_size < sb.st_size - 20 + 1,
+              "torn %s: the tail was not cut off (%lld)", garbage ? "garbage" : "cut",
+              (long long)after.st_size);
+        CHECK(v3_add_n(st, 100, 105, "t") == 5, "writing after a torn tail");
+        xprsindex_close(st);
+        st = xprsindex_open2(dir, 256);
+        bad = 0;
+        for (int i = 0; i < whole; i++) if (!v3_is(st, (uint32_t)i, "t", i)) bad++;
+        for (int i = 0; i < 5; i++)
+            if (!v3_is(st, (uint32_t)(whole + i), "t", 100 + i)) bad++;
+        CHECK(bad == 0, "torn %s: %d record(s) wrong after writing on", 
+              garbage ? "garbage" : "cut", bad);
+        xprsindex_close(st);
+    }
+}
+
+/* Sealed, and a power cut before its table went down: the segment is
+ * walked again and the table written then. */
+static void test_v3_missing_table(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    v3_add_n(st, 0, 300, "m");
+    xprsindex_close(st);
+    char path[512];
+    snprintf(path, sizeof path, "%s/seg_%010u.t3", dir, 0u);
+    unlink(path);
+    st = xprsindex_open2(dir, 256);
+    int bad = 0;
+    for (int i = 0; i < 300; i++) if (!v3_is(st, (uint32_t)i, "m", i)) bad++;
+    CHECK(bad == 0, "%d record(s) of a segment without its table lost", bad);
+    CHECK(v3_exists(dir, 0, "t3"), "the table was not written again");
+    xprsidx_stats_t ss;
+    xprsindex_stats(st, &ss);
+    CHECK(ss.used_bytes == v3_seg_bytes(dir), "counted %llu bytes, the files hold %llu",
+          (unsigned long long)ss.used_bytes, (unsigned long long)v3_seg_bytes(dir));
+    xprsindex_close(st);
+}
+
+/* The v2 layout, mirrored: a store updated in the field has these. */
+typedef struct __attribute__((packed)) {
+    uint8_t magic, flags, type, bearer;
+    uint32_t index, ts;
+    int8_t rssi;
+    uint8_t len;
+    uint16_t crc;
+    char id[8], from[16], to[16];
+} v2_hdr_t;
+static uint16_t v2_crc16(uint16_t crc, const void *data, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    while (n--) {
+        crc ^= (uint16_t)(*p++ << 8);
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+    }
+    return crc;
+}
+/* A .v2 segment at [first] holding records first .. first+n-1. */
+static void v2_lay(const char *dir, uint32_t first, int n, const char *tag)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/seg_%010u.v2", dir, (unsigned)first);
+    FILE *f = fopen(path, "w+b");
+    if (!f) { CHECK(0, "lay a v2"); return; }
+    struct __attribute__((packed)) { uint32_t m; uint16_t v, slots; } h =
+        { 0x32564958u, 2, 256 };
+    fwrite(&h, sizeof h, 1, f);
+    uint32_t tab[256] = { 0 };
+    fwrite(tab, 4, 256, f);
+    uint32_t at = 8 + 256 * 4;
+    for (int i = 0; i < n; i++) {
+        char w[128];
+        int len = snprintf(w, sizeof w, "t:info f:X1VTWO ts:" TS_2026 " m:%s %d.", tag, i);
+        v2_hdr_t r;
+        memset(&r, 0, sizeof r);
+        r.magic = 0xA7;
+        r.type = 9;
+        r.index = first + (uint32_t)i;
+        r.ts = xi_expect_ts(TS_2026);
+        r.len = (uint8_t)len;
+        snprintf(r.from, sizeof r.from, "X1VTWO");
+        r.crc = v2_crc16(v2_crc16(0xFFFF, &r, sizeof r), w, (size_t)len);
+        fseek(f, (long)at, SEEK_SET);
+        fwrite(&r, sizeof r, 1, f);
+        fwrite(w, (size_t)len, 1, f);
+        tab[i] = at;
+        at += (uint32_t)(sizeof r + (size_t)len);
+    }
+    fseek(f, 8, SEEK_SET);
+    fwrite(tab, 4, 256, f);
+    fclose(f);
+}
+
+/* A store of .v2 segments, opened by this code: all of it reads, nothing is
+ * written into a .v2 again, the new records start a .v3 at the next
+ * boundary, and the slots the newest .v2 never filled are not counted. */
+static void test_v2_store_moves_on_to_v3(const char *dir)
+{
+    rm_rf(dir);
+    char sub[600];
+    snprintf(sub, sizeof sub, "mkdir -p '%s'", dir);
+    if (system(sub) != 0) { CHECK(0, "mkdir"); return; }
+    v2_lay(dir, 0, 256, "full");
+    v2_lay(dir, 256, 40, "part");
+    char name[64];
+    snprintf(name, sizeof name, "seg_%010u.v2", 256u);
+    uint64_t v2size = v3_fsize(dir, name);
+
+    xprsidx_t *st = xprsindex_open2(dir, 1024);   /* the files say 256 */
+    xprsidx_stats_t ss;
+    xprsindex_stats(st, &ss);
+    CHECK(ss.count == 296, "held %u, wanted 296", (unsigned)ss.count);
+    CHECK(v3_is(st, 5, "full", 5) && v3_is(st, 256 + 39, "part", 39),
+          "a .v2 record did not read back");
+    CHECK(v3_add_n(st, 0, 3, "new") == 3, "new records");
+    CHECK(xprsindex_latest_index(st) == 514, "the new records should start at 512, latest %u",
+          (unsigned)xprsindex_latest_index(st));
+    CHECK(v3_exists(dir, 512, "v3"), "no .v3 at the next boundary");
+    CHECK(v3_fsize(dir, name) == v2size, "a .v2 was written into");
+    xprsindex_stats(st, &ss);
+    CHECK(ss.count == 299, "held %u, wanted 299", (unsigned)ss.count);
+    xprsindex_close(st);
+
+    st = xprsindex_open2(dir, 256);
+    CHECK(v3_is(st, 512, "new", 0) && v3_is(st, 514, "new", 2) && v3_is(st, 100, "full", 100),
+          "lost across a reopen");
+    CHECK(v3_add_n(st, 3, 4, "new") == 1 && xprsindex_latest_index(st) == 515,
+          "after a reopen the next record goes to %u", (unsigned)xprsindex_latest_index(st));
+    xprsindex_stats(st, &ss);
+    CHECK(ss.count == 300, "held after a reopen %u", (unsigned)ss.count);
+    xprsindex_close(st);
+}
+
+/* Eviction takes a .v3's table with it. */
+static void test_v3_eviction_takes_the_table(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    v3_add_n(st, 0, 600, "e");
+    CHECK(v3_exists(dir, 0, "t3"), "no table to evict");
+    v3_flush(st);
+    {
+        xprsidx_stats_t s0;
+        xprsindex_stats(st, &s0);
+        CHECK(s0.used_bytes == v3_seg_bytes(dir), "before eviction: counted %llu, files %llu",
+              (unsigned long long)s0.used_bytes, (unsigned long long)v3_seg_bytes(dir));
+    }
+    xprsindex_set_max_bytes(st, v3_seg_bytes(dir) - 1000);
+    v3_add_n(st, 600, 602, "e");
+    CHECK(!v3_exists(dir, 0, "v3") && !v3_exists(dir, 0, "t3"),
+          "the oldest segment or its table is still there");
+    v3_flush(st);
+    xprsidx_stats_t ss;
+    xprsindex_stats(st, &ss);
+    CHECK(ss.used_bytes == v3_seg_bytes(dir), "counted %llu bytes, the files hold %llu",
+          (unsigned long long)ss.used_bytes, (unsigned long long)v3_seg_bytes(dir));
+    xprsindex_close(st);
+}
+
+/* Nothing in a .v3 is written anywhere but at its end: the bytes already in
+ * it never change, whether the store stays open or is opened again. */
+static void test_v3_only_appends(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    v3_add_n(st, 0, 50, "a");
+    char path[512];
+    snprintf(path, sizeof path, "%s/seg_%010u.v3", dir, 0u);
+    static unsigned char before[65536], after[65536];
+    FILE *f = fopen(path, "rb");
+    size_t nb = f ? fread(before, 1, sizeof before, f) : 0;
+    if (f) fclose(f);
+    v3_add_n(st, 50, 120, "a");
+    xprsindex_close(st);
+    st = xprsindex_open2(dir, 256);
+    v3_add_n(st, 120, 200, "a");
+    xprsindex_close(st);
+    f = fopen(path, "rb");
+    size_t na = f ? fread(after, 1, sizeof after, f) : 0;
+    if (f) fclose(f);
+    CHECK(nb > 8 && na > nb, "the segment did not grow (%zu -> %zu)", nb, na);
+    CHECK(memcmp(before, after, nb) == 0, "bytes already in a .v3 were written over");
+}
+
 int main(void)
 {
     const char *dir = "/tmp/xprsidx_test";
@@ -2272,6 +2574,12 @@ int main(void)
     test_seg_records_follow_the_budget();
     test_old_segments_fix_the_slot_count(dir);
     test_torn_newest_keeps_the_slot_count(dir);
+    test_v3_reopen_rebuilds_the_table(dir);
+    test_v3_torn_tail(dir);
+    test_v3_missing_table(dir);
+    test_v2_store_moves_on_to_v3(dir);
+    test_v3_eviction_takes_the_table(dir);
+    test_v3_only_appends(dir);
     test_rescue_keeps_the_mail(dir);
     test_restore_across_segments(dir);
     test_mail_is_kept_once(dir);

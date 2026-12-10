@@ -605,6 +605,16 @@ int xprsindex_directory(xprsidx_t *st, xprsidx_dir_entry_t *out, int max);
 uint64_t xprsindex_budget(const char *mount, uint64_t base, bool always_on);
 
 /**
+ * How big a volume is and how much of it is free, for the budget and the
+ * stats. The default asks FatFs (esp_vfs_fat_info), which knows nothing of
+ * a volume on another filesystem: a board whose store lives on LittleFS
+ * sets its own once, before the store opens. NULL puts the default back.
+ */
+typedef bool (*xprsindex_volinfo_fn)(const char *mount, uint64_t *total,
+                                     uint64_t *free_bytes);
+void xprsindex_set_volinfo(xprsindex_volinfo_fn fn);
+
+/**
  * @brief Render entries as the XDIR1 text of §36.9 — a header line, then
  *        `call ts` per station, sorted.
  * @return bytes written, excluding the NUL, or -1 if it would not fit.
