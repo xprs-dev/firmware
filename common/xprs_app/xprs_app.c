@@ -8490,7 +8490,7 @@ static struct {
 /* What the group fetch did, for /api/xprs/peers: the log ring turns over
  * in seconds on a busy LAN. */
 static struct {
-    uint32_t asks, busy, unasked, done;
+    uint32_t asks, busy, unasked, done, lost;
     char group[17], to[XPRS_CALL_LEN];
     int last_code;
     uint32_t at_s;
@@ -8515,6 +8515,16 @@ static void api_group_read(const char *group)
     if (s_gw_ask.id[0] && now_s - s_gw_stat.at_s < 120 &&
         strcmp(s_gw_ask.group, group) != 0)
         return;
+    /* An ask two minutes unanswered is lost (its answer may have gone a
+     * way this board does not hear): the group may be asked again now,
+     * from where its pages got to. */
+    if (s_gw_ask.id[0] && now_s - s_gw_stat.at_s >= 120) {
+        for (int i = 0; i < GW_SEEN; i++)
+            if (strcmp(s_gw_seen[i].group, s_gw_ask.group) == 0)
+                s_gw_seen[i].again_s = now_s;
+        s_gw_ask.id[0] = 0;
+        s_gw_stat.lost++;
+    }
     int slot = -1, oldest = 0;
     for (int i = 0; i < GW_SEEN; i++) {
         if (s_gw_seen[i].group[0] && strcmp(s_gw_seen[i].group, group) == 0) {
@@ -8570,6 +8580,9 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
         snprintf(s_gw.group, sizeof s_gw.group, "%s", s_gw_ask.group);
         snprintf(s_gw.to, sizeof s_gw.to, "%s", rfrom);
         snprintf(s_gw.until, sizeof s_gw.until, "%s", until);
+        for (int i = 0; i < GW_SEEN; i++)      /* progress, if a page is lost */
+            if (strcmp(s_gw_seen[i].group, s_gw_ask.group) == 0)
+                snprintf(s_gw_seen[i].until, sizeof s_gw_seen[0].until, "%s", until);
         s_gw.not_before_s = (uint32_t)(esp_timer_get_time() / 1000000) + GW_PAGE_GAP_S;
         s_gw.pending = true;
     } else {
@@ -12651,10 +12664,11 @@ static int api_peers_json(char *buf, size_t cap)
     if (n < (int)cap)
         n += snprintf(buf + n, cap - n,
             ",\"groupFetch\":{\"asks\":%u,\"busy\":%u,\"unasked\":%u,"
-            "\"done\":%u,\"group\":\"%s\",\"to\":\"%s\",\"pages\":%u,"
+            "\"done\":%u,\"lost\":%u,\"group\":\"%s\",\"to\":\"%s\",\"pages\":%u,"
             "\"code\":%d,\"asked_ago_s\":%d}",
             (unsigned)s_gw_stat.asks, (unsigned)s_gw_stat.busy,
             (unsigned)s_gw_stat.unasked, (unsigned)s_gw_stat.done,
+            (unsigned)s_gw_stat.lost,
             s_gw_stat.group, s_gw_stat.to, (unsigned)s_gw_ask.pages,
             s_gw_stat.last_code,
             s_gw_stat.at_s ? (int)(now_s - s_gw_stat.at_s) : -1);
