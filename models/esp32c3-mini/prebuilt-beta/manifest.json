@@ -1,6 +1,6 @@
 {
   "name": "XPRS ESP32-C3 Mini",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "new_install_prompt_erase": true,
   "builds": [
     {
