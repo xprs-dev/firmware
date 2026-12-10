@@ -147,12 +147,17 @@ static bool xi_ts_future(uint32_t ts)
  * was stored again: X3SEP2's LISBOA read back 189 rows for 97 messages,
  * 2026-12-11. So the store also keeps the id of every record it holds (the
  * id set, xi_idset_*): 32-bit hashes, open addressing, at most 70% full.
- * Where there is no PSRAM it is at most 3,072 slots (12 KB, the newest
- * ~2,150 records); with PSRAM 131,072 (512 KB). Past that it covers the
+ * Where there is no PSRAM it is at most 1,024 slots (4 KB, the newest
+ * ~716 records); with PSRAM 131,072 (512 KB). Past that it covers the
  * newest records and the rings the rest, as before.
  */
 #define XI_IDSET_MIN      256u
-#define XI_IDSET_MAX_RAM  3072u
+/* 1024 slots (4 KB, ~716 ids) without PSRAM: at 3,072 (12 KB) a C3 with a
+ * full store had 9.5 KB of heap left after boot instead of 25 KB, and its
+ * history answers took it to 780 bytes (X3SQS6, 2026-12-11). The repeats
+ * this set catches are recent posts asked for again, which the newest ~700
+ * cover; older ones fall back to the rings. */
+#define XI_IDSET_MAX_RAM  1024u
 #define XI_IDSET_MAX_PS   131072u
 /* A sealed segment's .t3 carries its records' id hashes after the offsets,
  * behind this word; a .t3 without it (written before 2026-12-11) is the

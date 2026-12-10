@@ -462,8 +462,9 @@ segment's `.t3` carries its records' hashes after the offsets (behind the
 word `XIDS`; a `.t3` from before is walked once and written again), the
 active segment's come from the walk at open, and a retirement fills the set
 again from what is left, so a copy that comes back after its segment went is
-new again. Without PSRAM the set is at most 3,072 slots (12 KB, the newest
-~2,150 records); with PSRAM 131,072 (512 KB). When it is full the writer
+new again. Without PSRAM the set is at most 1,024 slots (4 KB, the newest
+~716 records: at 12 KB a full C3 had 9.5 KB of heap after boot instead of
+25 KB, and 780 bytes under history answers); with PSRAM 131,072 (512 KB). When it is full the writer
 fills it again from the newest records; `.v2` and `.bin` segments are not
 read for it, and the rings stand in for them as before. The first copy is
 kept, verified or not; a refused replay is counted as `again=` in the
