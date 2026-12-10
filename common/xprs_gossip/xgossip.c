@@ -32,6 +32,7 @@
 #else
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "xprs_vol.h"
 static const char *TAG = "xgossip";
 #define XG_LOGI(...) ESP_LOGI(TAG, __VA_ARGS__)
 #define XG_LOGW(...) ESP_LOGW(TAG, __VA_ARGS__)
@@ -577,7 +578,7 @@ static uint64_t xg_volume_total(const char *dir)
     }
     mnt[n] = 0;
     uint64_t total = 0, freeb = 0;
-    if (!n || esp_vfs_fat_info(mnt, &total, &freeb) != ESP_OK) return 0;
+    if (!n || xprs_vol_info(mnt, &total, &freeb) != ESP_OK) return 0;
     return total;
 #endif
 }

@@ -41,19 +41,8 @@ static const char *TAG = "c3mini";
  * written is at most ~80 KB and eviction gives space back in small steps. */
 static esp_err_t storage_mount(uint64_t *archive_bytes)
 {
-    static wl_handle_t wl = WL_INVALID_HANDLE;
-    const esp_vfs_fat_mount_config_t mc = {
-        .max_files = CONFIG_SDCARD_MAX_FILES,
-        .format_if_mount_failed = true,     /* our own partition */
-        .allocation_unit_size = 4096,
-    };
     *archive_bytes = XAPP_ARCHIVE_832K;
-    esp_err_t err = esp_vfs_fat_spiflash_mount_rw_wl("/idx", "storage", &mc, &wl);
-    if (err != ESP_OK)
-        ESP_LOGE(TAG, "storage did not mount: %s", esp_err_to_name(err));
-    else
-        xapp_storage_own_flash();
-    return err;
+    return xapp_mount_flash();      /* LittleFS, moved from FAT on first boot */
 }
 
 static const xapp_board_t k_board = {

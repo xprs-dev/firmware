@@ -648,5 +648,13 @@ reuse potential.
   pattern for any store on LittleFS: append only, keep the lookup table in
   RAM, rebuild it by this walk at open, write it beside the data once when
   the file is finished. Never write near the front of a big file there.
+- `xprs_vol_info(mount, &total, &free)` (`xprs_common/xprs_vol.h`): a
+  volume's size and free space whether it is FAT or LittleFS. Use it instead
+  of `esp_vfs_fat_info()` everywhere; `xprs_vol_mount_littlefs()` mounts and
+  registers the LittleFS one.
+- `idx_rescue_buf(&cap)` (`xprs_app.c`): the biggest buffer a board can
+  spare right now, PSRAM first, then the largest internal block less a
+  24 KB reserve, halving down to 2 KB. For anything that must carry data
+  across a format.
 - `xprsindex_set_volinfo(fn)`: the one way the index learns a volume's size
   and free space; a store on a non-FAT volume sets it before opening.

@@ -155,6 +155,7 @@ static uint32_t heap_floor(void);   /* the board's, or the default above */
 #include "esp_core_dump.h"
 #include "esp_system.h"
 #include "xprs_psram.h"
+#include "xprs_vol.h"
 #include "xprs_core.h"
 #include "xcarry.h"
 
@@ -470,7 +471,7 @@ static long log_cap(void)
 {
     if (s_log_cap) return s_log_cap;
     uint64_t total = 0, freeb = 0;
-    s_log_cap = esp_vfs_fat_info("/idx", &total, &freeb) == ESP_OK && total &&
+    s_log_cap = xprs_vol_info("/idx", &total, &freeb) == ESP_OK && total &&
                 total < 2u * 1024u * 1024u ? LOG_ROTATE_BYTES_SMALL : LOG_ROTATE_BYTES;
     return s_log_cap;
 }
@@ -5636,7 +5637,7 @@ static uint64_t du(const char *path, int depth)
 static void storage_report(void)
 {
     uint64_t total = 0, freeb = 0;
-    if (esp_vfs_fat_info("/idx", &total, &freeb) != ESP_OK || !total) return;
+    if (xprs_vol_info("/idx", &total, &freeb) != ESP_OK || !total) return;
     char line[256];
     int n = snprintf(line, sizeof line, "storage /idx: %lluK total, %lluK free:",
                      (unsigned long long)(total / 1024), (unsigned long long)(freeb / 1024));
@@ -5671,7 +5672,10 @@ static void storage_report(void)
     s_walk_cap = 0;
     /* A short walk is judged too (idx_volume_damaged says why); twice, ten
      * minutes apart, is what keeps a file being written from looking lost. */
-    if (s_idx_own_flash && idx_lost_space(total, freeb, files)) {
+    /* FAT only: LittleFS has no clusters to lose, and its blocks are not
+     * the 4 KB the walk counts in. */
+    if (s_idx_own_flash && !xprs_vol_is_littlefs("/idx") &&
+        idx_lost_space(total, freeb, files)) {
         ESP_LOGE(TAG, "storage: %lluK used, files hold %lluK -- the FAT has "
                       "lost the rest%s",
                  (unsigned long long)((total - freeb) / 1024),
@@ -9029,17 +9033,55 @@ esp_err_t xapp_mount_card_sdspi(int spi_host, int sclk, int mosi, int miso, int 
     return err;
 }
 
+/*
+ * The station's own flash, at /idx, is LittleFS (2026-12-10).
+ *
+ * It was FAT over wear levelling, and FAT is not safe against a reset in the
+ * middle of a write: the FAT, a directory entry and the data are separate
+ * sectors, and the wear-levelling layer erases before it programs. Every
+ * reflash over the cable, power cut and crash that landed in a write could
+ * leave clusters no file owns or a directory sector of 0xFF. Measured on a
+ * C3 (X3SQS6): three resets during a burst, and the third boot found 756 KB
+ * of 792 used with 528 KB in files and formatted the archive (1,536 records
+ * down to 23); one before it retired a segment for want of room. On a
+ * T-Deck, one reflash in a write took a whole room's posts. LittleFS commits
+ * a write or loses it whole, and keeps its own wear levelling.
+ *
+ * A board still on FAT mounts it as before, once: s_idx_migrate is set, and
+ * after the store opens idx_migrate_to_littlefs() keeps the mail (what the
+ * FAT repair kept), formats the partition as LittleFS and puts the mail
+ * back. The spool and the log are not carried over; a partition cannot hold
+ * both file systems, and an over-the-air update cannot add one.
+ */
+static wl_handle_t s_fat_wl = WL_INVALID_HANDLE;
+static bool s_idx_migrate;
+
 esp_err_t xapp_mount_flash(void)
 {
-    static wl_handle_t wl = WL_INVALID_HANDLE;
+    if (xprs_vol_mount_littlefs("/idx", "storage", false) == ESP_OK) {
+        xapp_storage_own_flash();
+        return ESP_OK;
+    }
     const esp_vfs_fat_mount_config_t mc = {
         .max_files = CONFIG_SDCARD_MAX_FILES,
-        .format_if_mount_failed = true,     /* our own partition, never a card */
+        .format_if_mount_failed = false,
         .allocation_unit_size = 4096,
     };
-    esp_err_t err = esp_vfs_fat_spiflash_mount_rw_wl("/idx", "storage", &mc, &wl);
-    if (err == ESP_OK) xapp_storage_own_flash();
-    else ESP_LOGE(TAG, "storage did not mount: %s", esp_err_to_name(err));
+    if (esp_vfs_fat_spiflash_mount_rw_wl("/idx", "storage", &mc, &s_fat_wl) == ESP_OK) {
+        ESP_LOGW(TAG, "storage: still FAT; moving it to LittleFS once the store "
+                      "has given up its mail");
+        s_idx_migrate = true;
+        xapp_storage_own_flash();
+        return ESP_OK;
+    }
+    /* Neither: blank, or past reading. Start it as LittleFS. */
+    esp_err_t err = xprs_vol_mount_littlefs("/idx", "storage", true);
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "storage: formatted as LittleFS");
+        xapp_storage_own_flash();
+    } else {
+        ESP_LOGE(TAG, "storage did not mount: %s", esp_err_to_name(err));
+    }
     return err;
 }
 
@@ -9086,7 +9128,9 @@ static uint64_t idx_bytes_in_files(const char *dir, uint64_t total, int depth)
 static bool idx_volume_damaged(void)
 {
     uint64_t total = 0, freeb = 0;
-    if (esp_vfs_fat_info("/idx", &total, &freeb) != ESP_OK || !total) {
+    /* A LittleFS volume is never this: it commits a write or loses it whole. */
+    if (xprs_vol_is_littlefs("/idx")) return false;
+    if (xprs_vol_info("/idx", &total, &freeb) != ESP_OK || !total) {
         ESP_LOGW(TAG, "storage: /idx gives no size; not checked");
         return false;
     }
@@ -9121,6 +9165,34 @@ static bool idx_volume_damaged(void)
 }
 
 /*
+ * Room to carry the mail across a format: PSRAM where there is some, else
+ * the largest piece of internal heap on offer. A fixed 8 KB carried 36 of a
+ * C3's mail records into LittleFS and lost the rest (2026-12-10) while
+ * 130 KB were free: this runs before the hotspot and the page take theirs.
+ */
+static uint8_t *idx_rescue_buf(size_t *cap)
+{
+    uint8_t *buf = NULL;
+#if CONFIG_SPIRAM
+    *cap = 1024u * 1024u;
+    buf = heap_caps_malloc(*cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf) return buf;
+#endif
+    /* Leave 24 KB for whatever else runs meanwhile. */
+    size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    size_t free_now = heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    size_t want = free_now > 24u * 1024u ? free_now - 24u * 1024u : 0;
+    if (want > big) want = big;
+    if (want > 96u * 1024u) want = 96u * 1024u;
+    for (*cap = want; *cap >= 2048u; *cap /= 2) {
+        buf = malloc(*cap);
+        if (buf) return buf;
+    }
+    *cap = 0;
+    return NULL;
+}
+
+/*
  * Format a damaged /idx, keeping what XPRS.md 12.11 keeps longest: the
  * mailbox declarations and the mail, declared mail first. The spool goes,
  * which is what the section drops first anyway. The mail waits in PSRAM
@@ -9130,15 +9202,8 @@ static bool idx_volume_damaged(void)
  */
 static void idx_rescue_and_format(void)
 {
-    uint8_t *buf = NULL;
     size_t cap = 0;
-#if CONFIG_SPIRAM
-    cap = 1024u * 1024u;
-    buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#endif
-    if (!buf) { cap = 8192; buf = malloc(cap); }
-    if (!buf) { cap = 2048; buf = malloc(cap); }
-    if (!buf) cap = 0;
+    uint8_t *buf = idx_rescue_buf(&cap);
     size_t used = 0;
     uint32_t n = 0;
     if (buf && s_index) used = xprsindex_rescue_mail(s_index, buf, cap, &n);
@@ -9153,6 +9218,44 @@ static void idx_rescue_and_format(void)
     ESP_LOGE(TAG, "storage: format %s", esp_err_to_name(fe));
     s_index = idx_open();
     if (s_index && used) xprsindex_restore_mail(s_index, buf, used);
+    free(buf);
+}
+
+/*
+ * The one move from FAT to LittleFS (xapp_mount_flash says why). The same
+ * keeping as a damaged volume's format above: the mail and the mailbox
+ * declarations, in PSRAM where there is some and in a few kilobytes where
+ * there is not; the spool and the log are not carried.
+ */
+/* The store's view of its volume: FAT or LittleFS (xprsindex_set_volinfo). */
+static bool idx_volinfo(const char *mount, uint64_t *total, uint64_t *freeb)
+{
+    return xprs_vol_info(mount, total, freeb) == ESP_OK;
+}
+
+static void idx_migrate_to_littlefs(void)
+{
+    size_t cap = 0;
+    uint8_t *buf = idx_rescue_buf(&cap);
+    size_t used = 0;
+    uint32_t n = 0;
+    if (buf && s_index) used = xprsindex_rescue_mail(s_index, buf, cap, &n);
+    if (s_index) {
+        xprsindex_close(s_index);
+        s_index = NULL;
+    }
+    esp_vfs_fat_spiflash_unmount_rw_wl("/idx", s_fat_wl);
+    s_fat_wl = WL_INVALID_HANDLE;
+    s_idx_migrate = false;
+    /* format_if_mount_failed: a partition holding FAT is not LittleFS. */
+    esp_err_t e = xprs_vol_mount_littlefs("/idx", "storage", true);
+    ESP_LOGE(TAG, "storage: moved to LittleFS (%s); %lu mail record(s) carried "
+                  "in %u bytes, the spool and the log start again",
+             esp_err_to_name(e), (unsigned long)n, (unsigned)used);
+    if (e == ESP_OK) {
+        s_index = idx_open();
+        if (s_index && used) xprsindex_restore_mail(s_index, buf, used);
+    }
     free(buf);
 }
 
@@ -10145,16 +10248,11 @@ static void idx_task(void *arg)
 {
     (void)arg;
 
-    /* Mount the wear-levelled FAT filling the spare flash and open the
-     * store there, or whatever the board mounts at /idx instead, with the
-     * archive size it says that volume holds (xapp_board_t.storage_mount).
-     * Done on THIS task: it is the only one that touches it. */
-    static wl_handle_t wl = WL_INVALID_HANDLE;
-    const esp_vfs_fat_mount_config_t mc = {
-        .max_files = CONFIG_SDCARD_MAX_FILES,  /* 4 KB of sector cache each */
-        .format_if_mount_failed = true,
-        .allocation_unit_size = 4096,
-    };
+    /* Mount the LittleFS volume filling the spare flash (xapp_mount_flash)
+     * and open the store there, or whatever the board mounts at /idx
+     * instead, with the archive size it says that volume holds
+     * (xapp_board_t.storage_mount). Done on THIS task: it is the only one
+     * that touches it. */
     esp_err_t err;
     if (!xcfg_get_bool("index_on", true)) {
         /* index_on=no used to mean "hold nothing" while the volume still
@@ -10184,8 +10282,7 @@ static void idx_task(void *arg)
             ESP_LOGW(TAG, "archive: none. This board's storage is too small "
                           "for one; the log and statistics are kept there");
     } else {
-        err = esp_vfs_fat_spiflash_mount_rw_wl("/idx", "storage", &mc, &wl);
-        s_idx_own_flash = true;
+        err = xapp_mount_flash();
     }
     if (err == ESP_OK && !s_idx_none) {
         /* A boot that had to rebuild NVS keeps the damaged partition here,
@@ -10200,8 +10297,10 @@ static void idx_task(void *arg)
             ESP_LOGE(TAG, "storage: the last run found space no file owns; "
                           "formatting");
         bool damaged = s_idx_own_flash && (idx_volume_damaged() || forced);
+        xprsindex_set_volinfo(idx_volinfo);
         s_index = idx_open();
-        if (damaged) idx_rescue_and_format();
+        if (s_idx_migrate) idx_migrate_to_littlefs();
+        else if (damaged) idx_rescue_and_format();
         xprsindex_set_own(s_index, s_call);
         xprsindex_set_mine(s_index, idx_is_ours);
         /* The FAT partition is ~11 MB here; leave room for the log + stats.

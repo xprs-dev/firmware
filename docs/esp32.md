@@ -402,6 +402,38 @@ Two consequences worth building around:
   its DEPTH -- 28k records against the dongle's card -- and the
   board with the card is the one to put beside a router.
 
+## The station's own flash is LittleFS (2026-12-10)
+
+`/idx` on the board's own flash (the `storage` partition) is LittleFS, mounted
+by `xapp_mount_flash()` for every board; an SD card is still FAT. It was FAT
+over wear levelling, and that is not safe against a reset during a write: the
+FAT, a directory entry and the data are separate sectors, and wear levelling
+erases a sector before it programs it. Every reflash over the cable, power
+cut and crash that landed in a write could leave clusters no file owns or a
+directory sector of 0xFF, and the boot check then retired a segment for want
+of room or formatted the volume. Measured on the C3 X3SQS6: three resets
+during a burst of posts, and the third boot found 756 KB of 792 used with
+528 KB in files and formatted (1,536 records down to 23); on the T-Deck
+X3SEP2 one reflash took a whole group's posts. LittleFS commits a write or
+loses it whole and does its own wear levelling.
+
+- **Moving over.** A board that still has FAT mounts it once more, the store
+  opens, its mail and mailbox declarations are taken into memory
+  (`idx_rescue_buf`: PSRAM, or the largest piece of heap the board can
+  spare), the partition is formatted as LittleFS and the mail put back. The
+  spool and the log start again. The partition table is not changed, so an
+  over-the-air update does it.
+- **Sizes.** `xprs_vol_info()` (`xprs_common`) answers for both file
+  systems; `esp_vfs_fat_info()` answers only for FAT and is not called on
+  `/idx` any more.
+- **What it costs.** About 30 KB of code. The C3's 1.5 MB slot was full, so
+  its build drops what it never uses: the TLS server side, renegotiation,
+  static ECDH, PEM writing, CSR parsing, and the text of failed asserts (the
+  backtrace still names the line).
+- **What a write looks like there.** Nothing near the front of a big file:
+  LittleFS rewrites every block after the one changed. The segments are
+  append-only for that reason (below).
+
 ## What a station can actually hold
 
 A record is a **56-byte header plus the packet's own bytes** (at most 250),

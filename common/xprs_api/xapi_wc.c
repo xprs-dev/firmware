@@ -1,4 +1,5 @@
 /* xapi_wc.c -- see the header. */
+#include "xprs_vol.h"
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
 #include "xapi_wc.h"
@@ -438,7 +439,7 @@ static uint32_t file_max(void) { return s_card() ? FILE_MAX_SD : FILE_MAX_IDX; }
 /* The volume the store is on. */
 static bool file_space(uint64_t *fre, uint64_t *tot)
 {
-    return esp_vfs_fat_info(s_on_sd() ? "/sdcard" : "/idx", tot, fre) == ESP_OK;
+    return xprs_vol_info(s_on_sd() ? "/sdcard" : "/idx", tot, fre) == ESP_OK;
 }
 
 /* The store as it stands now: a card may come or go between two asks. */

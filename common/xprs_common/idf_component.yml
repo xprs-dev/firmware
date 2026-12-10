@@ -1,0 +1,4 @@
+## The station's own flash is LittleFS (xprs_vol.h): it survives a reset in
+## the middle of a write, which FAT over wear levelling did not.
+dependencies:
+  joltwallet/littlefs: "~1.14.8"
