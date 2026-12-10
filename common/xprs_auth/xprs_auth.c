@@ -124,6 +124,34 @@ bool xauth_call_matches_npub(const char *call, const char *npub)
     return true;
 }
 
+/* What an owner calls themselves, learned from a command of theirs that
+ * passed the gate: a key does not say whether its holder is a person (X1)
+ * or a station (X3), so 11.9's owner: reports the callsign they signed
+ * with (ownNc) rather than one derived back from the key. Every slot, not
+ * only the first: a second owner added by cable was reported as X3EPZ2
+ * when it was X1EPZ2, and its own phone did not recognise the station as
+ * its own (2026-12-10). Written only when it changes. */
+static void note_owner_call(const char *from)
+{
+#if defined(ESP_PLATFORM)
+    static const char *const calls[XAUTH_OWNERS_MAX] = {
+        "own1c", "own2c", "own3c", "own4c"
+    };
+    char call[16];
+    int n = 0;
+    while (from[n] && from[n] != '-' && n < (int)sizeof call - 1) { call[n] = from[n]; n++; }
+    call[n] = 0;
+    for (int i = 0; i < XAUTH_OWNERS_MAX; i++) {
+        const char *npub = owner_npub(i);
+        if (!npub[0] || !xauth_call_matches_npub(call, npub)) continue;
+        if (strcasecmp(xcfg_get(calls[i], ""), call) != 0) xcfg_set(calls[i], call);
+        return;
+    }
+#else
+    (void)from;
+#endif
+}
+
 bool xauth_is_owner(const char *call)
 {
     if (!call || !call[0]) return false;
@@ -169,6 +197,7 @@ uint32_t xauth_ts_epoch(const char *ts)
 {
     return ts_epoch(ts);
 }
+
 
 
 void xauth_remember(const char *id, int code)
@@ -335,6 +364,7 @@ xauth_verdict_t xauth_check(const xprs_t *p, const char *self_call,
     if (id_out) snprintf(id_out, 8, "%s", id);
     if (seen_before(id, t, prev_code)) return XAUTH_REPEAT;
 
+    note_owner_call(from);
     return XAUTH_OK;
 }
 

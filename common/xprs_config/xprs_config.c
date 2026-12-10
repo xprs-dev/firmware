@@ -216,6 +216,9 @@ static cfg_entry_t s_cfg[] = {
      * station (X3) -- section 3 makes that the holder's own choice, so
      * deriving it back invents one. Empty for an entry set with a cable. */
     { "own1c",     NULL, 0, false },
+    { "own2c",     NULL, 0, false },
+    { "own3c",     NULL, 0, false },
+    { "own4c",     NULL, 0, false },
     { "own1",      NULL, 0, false },
     { "own2",      NULL, 0, false },
     { "own3",      NULL, 0, false },
@@ -959,7 +962,7 @@ bool xcfg_share_running(void)
 static const char *key_shape_error(const char *key, const char *val)
 {
     size_t n = strlen(val);
-    if (strcmp(key, "own1c") == 0) {
+    if (strncmp(key, "own", 3) == 0 && strlen(key) == 5 && key[4] == 'c') {
         if (n < 4 || n > 12) return "a callsign is 4 to 12 characters";
         for (const char *c = val; *c; c++)
             if (!isalnum((unsigned char)*c) && *c != '-') return "a callsign is letters, digits and -";
