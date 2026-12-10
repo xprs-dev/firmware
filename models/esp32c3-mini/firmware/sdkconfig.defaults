@@ -2,7 +2,12 @@
 # flash, native USB, no screen. On a C3 the board choice has one visible
 # option; named anyway, so nothing depends on a default.
 CONFIG_XPRS_BOARD_ESP32C3_MINI=y
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+# 6 KB, not 4: with ESP-NOW on (the default) boot signs the station's
+# identity on this task (air_identity), and on the C3 the software ECDSA
+# overflowed 4 KB at every boot -- a restart every two seconds, forever
+# (0.7.9 and 0.7.10, X3SQS6, 2026-12-10). app_main returns once the station
+# is up, so the task and its stack are gone after boot.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 # The only port on the board is the chip's own USB. The multiboard config
 # made the UART primary, and getchar() reads only the primary console, so
 # the `cfg` lines never arrived. USB-JTAG is the console here.
