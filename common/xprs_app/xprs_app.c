@@ -8441,6 +8441,173 @@ static void miss_pump(void)
              s_miss.call);
 }
 
+/*
+ * A group a visitor reads on this station's page is fetched from those who
+ * hold it (2026-12-10), as the app does for a group it opens and the Dart
+ * station does for its page (WebChatApi.onGroupRead): the page reads only
+ * what this station keeps, and a group heard nowhere near it stayed empty
+ * here however many archivers held it.
+ *
+ * The page asks every few seconds, so a group is acted on at most once in
+ * ten minutes; each time the next holder in the list is asked, so a holder
+ * that has nothing does not stand in for all of them. The ask is a month
+ * of the group (the app's window for a group opened the first time): its
+ * members' identities, the acts that make its roster, its words and likes.
+ * The replay comes in as heard traffic and is kept like any. The httpd task
+ * parks it; idx_task signs and sends it, as with the miss path above.
+ */
+#define GW_SEEN       4
+#define GW_AGAIN_S    600
+#define GW_WINDOW_SEC (30u * 24u * 3600u)
+
+static struct {
+    char group[17];
+    uint8_t turn;              /* which holder in the list to ask */
+    volatile bool pending;
+} s_gw;
+
+static struct {
+    char group[17];
+    uint32_t at_s;
+    uint8_t turn;
+} s_gw_seen[GW_SEEN];
+
+static void api_group_read(const char *group)
+{
+    if (!group || !group[0] || s_gw.pending) return;
+    const uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    int slot = -1, oldest = 0;
+    for (int i = 0; i < GW_SEEN; i++) {
+        if (s_gw_seen[i].group[0] && strcmp(s_gw_seen[i].group, group) == 0) {
+            slot = i;
+            break;
+        }
+        if (s_gw_seen[i].at_s < s_gw_seen[oldest].at_s) oldest = i;
+    }
+    if (slot >= 0) {
+        if (now_s - s_gw_seen[slot].at_s < GW_AGAIN_S) return;
+        s_gw_seen[slot].turn++;
+    } else {
+        slot = oldest;
+        snprintf(s_gw_seen[slot].group, sizeof s_gw_seen[0].group, "%s", group);
+        s_gw_seen[slot].turn = 0;
+    }
+    s_gw_seen[slot].at_s = now_s;
+    snprintf(s_gw.group, sizeof s_gw.group, "%s", group);
+    s_gw.turn = s_gw_seen[slot].turn;
+    s_gw.pending = true;
+}
+
+/* Adds [call] to the comma list [out] unless it is us or already there. */
+static void gw_add(char *out, size_t cap, const char *call, int len)
+{
+    char one[XPRS_CALL_LEN];
+    if (len <= 0 || len >= (int)sizeof one) return;
+    memcpy(one, call, (size_t)len);
+    one[len] = 0;
+    if (same_base(one, s_call)) return;
+    for (const char *q = out; *q; ) {
+        const char *c = q;
+        while (*q && *q != ',') q++;
+        if ((int)(q - c) == len && strncasecmp(c, one, (size_t)len) == 0) return;
+        if (*q) q++;
+    }
+    size_t n = strlen(out);
+    if (n + (size_t)len + 2 > cap) return;
+    snprintf(out + n, cap - n, "%s%s", n ? "," : "", one);
+}
+
+/* Sends [ask] to [call] the way the catch-up reaches it: addressed on
+ * Reticulum when it can be, else on the lane it was heard on. */
+static const char *gw_send(const char *call, const char *ask, int an)
+{
+    if (xprsrns_can_address(call) && xprsrns_send_to(call, ask, an)) return "rns";
+    cu_peer_t *r = cu_find(call, false);
+    if (!r || !r->bearer[0]) return NULL;
+    if (strcmp(r->bearer, "espnow") == 0) { xprsnow_send(ask, an); return "espnow"; }
+    if (strcmp(r->bearer, "lan") == 0)    { xprslan_send(ask, an); return "lan"; }
+    return NULL;
+}
+
+static void gw_pump(void)
+{
+    if (!s_gw.pending) return;
+    char group[17];
+    snprintf(group, sizeof group, "%s", s_gw.group);
+    const uint8_t turn = s_gw.turn;
+    s_gw.pending = false;
+    const uint32_t now = xst_epoch_now();
+    if (!now || !s_call[0]) return;
+
+    /* Who may hold it: those the gossip heard carry it (12.9), the
+     * archivers the operator named, then the archivers met here. A peer
+     * whose catch-up page is arriving is left alone: a second ask from us
+     * would end that replay at the peer (architecture.md, "Two askers,
+     * one gate"). */
+    char list[96] = "";
+    char goss[48] = "";
+    if (goss_try(group, s_call, goss, sizeof goss) > 0)
+        for (char *t = strtok(goss, ","); t; t = strtok(NULL, ","))
+            gw_add(list, sizeof list, t, (int)strlen(t));
+    const char *named = xcfg_get("archivers", "");
+    if (!named[0]) named = xcfg_get("supers", "");
+    for (const char *q = named; *q; ) {
+        while (*q == ',' || *q == ' ') q++;
+        const char *c = q;
+        while (*q && *q != ',' && *q != ' ') q++;
+        gw_add(list, sizeof list, c, (int)(q - c));
+    }
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < CU_PEERS; i++) {
+            cu_peer_t *r = &s_cu_peers[i];
+            if (r->used && r->deep == (pass == 0))
+                gw_add(list, sizeof list, r->call, (int)strlen(r->call));
+        }
+    char cand[8][XPRS_CALL_LEN];
+    int n = 0;
+    for (char *t = strtok(list, ","); t && n < 8; t = strtok(NULL, ",")) {
+        cu_peer_t *r = cu_find(t, false);
+        if (r && r->await) continue;
+        snprintf(cand[n++], XPRS_CALL_LEN, "%s", t);
+    }
+    if (!n) {
+        ESP_LOGI(TAG, "group %s read here: nobody to ask for it", group);
+        return;
+    }
+
+    char since[24], ts[24];
+    struct tm tmv;
+    time_t t0 = (time_t)(now - GW_WINDOW_SEC);
+    gmtime_r(&t0, &tmv);
+    strftime(since, sizeof since, "%Y-%m-%d_%H:%M:%S", &tmv);
+    time_t t1 = (time_t)now;
+    gmtime_r(&t1, &tmv);
+    strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tmv);
+    for (int k = 0; k < n; k++) {
+        const char *to = cand[(turn + k) % n];
+        char ask[XPRSIDX_WIRE_MAX + 1];
+        xprs_t p;
+        xprs_init(&p);
+        xprs_put(&p, "t", "command");
+        xprs_put(&p, "f", s_call);
+        xprs_put(&p, "d", to);
+        xprs_put(&p, "ts", ts);
+        xprs_put(&p, "cmd", "history");
+        xprs_put(&p, "kind", "identity,moderate,message,reaction");
+        xprs_put(&p, "only", group);
+        xprs_put(&p, "since", since);
+        int an = xprs_encode(&p, ask, sizeof ask);
+        if (an <= 0) return;
+        an = sign_wire(ask, an, sizeof ask);
+        const char *lane = gw_send(to, ask, an);
+        if (lane) {
+            ESP_LOGI(TAG, "group %s read here: asked %s for it on %s", group, to, lane);
+            return;
+        }
+    }
+    ESP_LOGI(TAG, "group %s read here: no way to reach who holds it", group);
+}
+
 /* Sends one wire on the bearer an ask arrived on; announcements go on both. */
 static void idx_air(const char *bearer, const char *wire, int len)
 {
@@ -9783,6 +9950,47 @@ static void idx_answer_history(const char *ask_wire, int ask_len,
     idx_result(bearer, from, cmdid, 202);
     ESP_LOGI(TAG, "history for %s - %d packet%s%s", from, s_page->n,
              s_page->n == 1 ? "" : "s", s_page->more ? ", more held" : "");
+    /* A group's page carries its authors' identities first (2026-12-10), as
+     * the Dart responder's does: whether a post stands is decided against
+     * the group's roster, and a member's acts and posts verify only against
+     * that member's key. A station that never met them read every post of a
+     * closed group as a stranger's and showed none. */
+    char gbuf[17];
+    if (only[0] && ((only[0] == 'X' && only[1] == '5') ||
+                    xwc_group_of(only, gbuf, sizeof gbuf))) {
+        char authors[4][XPRS_CALL_LEN];
+        int na = 0;
+        for (int i = 0; i < s_page->n && na < 4; i++) {
+            static xprs_t ap;          /* idx_task's stack is 8 KB */
+            char au[XPRS_CALL_LEN], ty[16];
+            if (!xprs_parse(s_page->wire[i], s_page->len[i], &ap)) continue;
+            xprs_type(&ap, ty, sizeof ty);
+            if (strcmp(ty, "identity") == 0) continue;     /* already a key */
+            if (!xprs_get_str(&ap, "f", au, sizeof au) || same_base(au, from)) continue;
+            bool had = false;
+            for (int k = 0; k < na; k++) if (strcasecmp(authors[k], au) == 0) had = true;
+            if (!had) snprintf(authors[na++], XPRS_CALL_LEN, "%s", au);
+        }
+        for (int k = 0; k < na; k++) {
+            static one_wire_t idw;
+            idw.len = 0;
+            xprsidx_query_t iq = {
+                .type = -1,
+                .types = xprsidx_type_mask("identity"),
+                .from = authors[k],
+                .limit = 1,
+                .newest_first = true,
+            };
+            xprsindex_query(s_index, &iq, one_wire_collect, &idw);
+            if (idw.len <= 0) continue;
+            static char rec[XPRS_MAX_WIRE + 1];
+            int rl = xprs_carry(idw.wire, idw.len, s_call, rec, (int)sizeof rec);
+            if (rl <= 0) continue;
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            esp_task_wdt_reset();
+            reply_air(bearer, from, rec, rl);
+        }
+    }
     for (int i = 0; i < s_page->n; i++) {
         vTaskDelay(pdMS_TO_TICKS(1500));
         esp_task_wdt_reset();
@@ -11317,6 +11525,7 @@ named_done:
         }
 
         miss_pump();
+        gw_pump();
 
         /* The parked 36.10 catch-up ask, signed on THIS task's stack. */
         if (s_cu.pending) {
@@ -12410,6 +12619,7 @@ static xprs_api_cfg_t s_api_cfg = {
     .peer_key = any_key,
     .visitor_heard = web_visitor_heard,
     .is_owner = api_is_owner,
+    .group_read = api_group_read,
     .locate = api_locate,
     .session_extra = api_session_extra,
     .on_card = api_on_card,

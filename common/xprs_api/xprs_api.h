@@ -55,6 +55,13 @@ typedef struct {
      * session that reads everybody's mail over HTTP (spec/API-HTTP.md).
      * Optional; without it only a message's two parties see it. */
     bool (*is_owner)(const char *call);
+    /* A visitor read a group by name (`/api/xprs/history?room=<group>`,
+     * XPRS.md 7.3, 10) that is not one of this station's hosted rooms. The
+     * station may fetch it from those who hold it, as an app does for a
+     * group it opens; the page shows what arrives at its next ask. Called
+     * at every such read: the station decides how often to act. Cheap, on
+     * the httpd task. Optional. */
+    void (*group_read)(const char *group);
     /* More for the /api/session reply, after `call`: a JSON fragment that
      * starts with a comma (`,"holders":[...],"offer":"X3..","mail":2`), or
      * nothing. The engine knows the keys; the station knows whose mailbox

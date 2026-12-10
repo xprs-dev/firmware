@@ -450,6 +450,7 @@ static esp_err_t history_common(httpd_req_t *req, bool mail_only)
         q.only = room;
         ctx.room = room;
         ctx.group = room;
+        if (s_cfg->group_read) s_cfg->group_read(room);
     } else if (httpd_query_key_value(query, "room", p, sizeof p) == ESP_OK) {
         q.room = !strcmp(p, "local")    ? XPRS_REACH_LOCAL + 1
                  : !strcmp(p, "regional") ? XPRS_REACH_REGIONAL + 1

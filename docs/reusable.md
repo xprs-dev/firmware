@@ -663,3 +663,10 @@ reuse potential.
   across a format.
 - `xprsindex_set_volinfo(fn)`: the one way the index learns a volume's size
   and free space; a store on a non-FAT volume sets it before opening.
+- The parked ask (`xprs_app.c`, `miss_pump`, `gw_pump`): a bearer or httpd
+  task notes what to ask (a flag and a name, rate-limited per name), and
+  `idx_task` builds, signs and sends it, because signing needs its stack.
+  `gw_send(call, wire, len)` reaches a peer the catch-up's way (addressed
+  Reticulum, else the lane it was heard on); a new "ask an archiver for X"
+  reuses both instead of a third copy. Skip a peer whose catch-up page is
+  arriving (`cu_peer_t.await`): a second ask ends that replay at the peer.
