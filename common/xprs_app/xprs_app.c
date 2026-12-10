@@ -9249,7 +9249,8 @@ static void idx_migrate_to_littlefs(void)
     s_idx_migrate = false;
     /* format_if_mount_failed: a partition holding FAT is not LittleFS. */
     esp_err_t e = xprs_vol_mount_littlefs("/idx", "storage", true);
-    ESP_LOGE(TAG, "storage: moved to LittleFS (%s); %lu mail record(s) carried "
+    ESP_LOG_LEVEL(e == ESP_OK ? ESP_LOG_WARN : ESP_LOG_ERROR, TAG,
+                  "storage: moved to LittleFS (%s); %lu mail record(s) carried "
                   "in %u bytes, the spool and the log start again",
              esp_err_to_name(e), (unsigned long)n, (unsigned)used);
     if (e == ESP_OK) {

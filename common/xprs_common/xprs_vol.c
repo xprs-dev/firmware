@@ -4,6 +4,7 @@
 #include <string.h>
 #include "esp_vfs_fat.h"
 #include "esp_littlefs.h"
+#include "esp_log.h"
 
 static char s_lfs_mount[16];
 static char s_lfs_label[17];
@@ -46,7 +47,13 @@ esp_err_t xprs_vol_mount_littlefs(const char *mount, const char *label, bool for
         .format_if_mount_failed = format,
         .dont_mount = false,
     };
+    /* Without format this is a probe: a board still on FAT answers it with
+     * "Corrupted dir pair" and "Failed to initialize", which read like
+     * damage to anybody reading the boot log (X3SEP2, 2026-12-10). The
+     * caller says what it found instead. */
+    if (!format) esp_log_level_set("esp_littlefs", ESP_LOG_NONE);
     esp_err_t e = esp_vfs_littlefs_register(&c);
+    if (!format) esp_log_level_set("esp_littlefs", CONFIG_LOG_DEFAULT_LEVEL);
     if (e == ESP_OK) xprs_vol_set_littlefs(mount, label);
     return e;
 }
