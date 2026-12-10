@@ -8502,6 +8502,13 @@ static void api_group_read(const char *group)
 {
     if (!group || !group[0] || s_gw.pending) return;
     const uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    /* One group ask at a time: a holder serves one replay per asker, and
+     * the answer is matched to the ask out now, so a second group's ask
+     * would orphan the first one's pages. Two minutes, then it is given
+     * up (a holder that never answers holds nothing back for long). */
+    if (s_gw_ask.id[0] && now_s - s_gw_stat.at_s < 120 &&
+        strcmp(s_gw_ask.group, group) != 0)
+        return;
     int slot = -1, oldest = 0;
     for (int i = 0; i < GW_SEEN; i++) {
         if (s_gw_seen[i].group[0] && strcmp(s_gw_seen[i].group, group) == 0) {
