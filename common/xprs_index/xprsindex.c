@@ -79,7 +79,9 @@ static uint64_t xi_card_free(const char *d);
         int64_t xi_held_ = esp_timer_get_time() - (st)->lock_at; \
         xSemaphoreGive((st)->lock); \
         if (xi_held_ >= 1000000) \
-            XI_LOGW("store held %d ms by %s", (int)(xi_held_ / 1000), xi_by_ ? xi_by_ : "?"); \
+            XI_LOGW("store held %d ms by %s; heap %u free, %u at least", (int)(xi_held_ / 1000), \
+                    xi_by_ ? xi_by_ : "?", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), \
+                    (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)); \
     } } while (0)
 #endif
 
