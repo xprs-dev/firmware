@@ -193,3 +193,15 @@ CONFIG_XPRS_LORA=n
 # grew): assertions keep stopping the board but without their file and line
 # text. The partition table cannot change over the air, so the slot cannot.
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+
+# Room for LittleFS (2026-12-10: the archive's volume, ~30 KB of code; see
+# docs/esp32.md). This station speaks TLS as a client only and never writes
+# certificates or certificate requests.
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
+CONFIG_MBEDTLS_SSL_RENEGOTIATION=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDH_ECDSA=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDH_RSA=n
+CONFIG_MBEDTLS_PEM_WRITE_C=n
+CONFIG_MBEDTLS_X509_CSR_PARSE_C=n
+CONFIG_MBEDTLS_SERVER_SSL_SESSION_TICKETS=n
+CONFIG_LITTLEFS_ASSERTS=n
