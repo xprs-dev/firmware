@@ -8470,6 +8470,7 @@ static struct {
     char to[XPRS_CALL_LEN];    /* a continuation: this peer, ... */
     char until[24];            /* ... older than this (its 206's until:) */
     uint32_t not_before_s;     /* a next page waits for this (uptime) */
+    char busy[XPRS_CALL_LEN];  /* said 429 last time: another holder first */
     volatile bool pending;
 } s_gw;
 
@@ -8501,6 +8502,7 @@ static struct {
     uint32_t at_s;             /* last read that asked (uptime) */
     uint32_t again_s;          /* not asked again before this (uptime) */
     char until[24];            /* the pages stopped here: go on from it */
+    char busy[XPRS_CALL_LEN];  /* the holder that last said 429 */
     uint8_t turn;
 } s_gw_seen[GW_SEEN];
 
@@ -8541,6 +8543,7 @@ static void api_group_read(const char *group)
         snprintf(s_gw_seen[slot].group, sizeof s_gw_seen[0].group, "%s", group);
         s_gw_seen[slot].turn = 0;
         s_gw_seen[slot].until[0] = 0;
+        s_gw_seen[slot].busy[0] = 0;
     }
     s_gw_seen[slot].at_s = now_s;
     s_gw_seen[slot].again_s = now_s + GW_AGAIN_S;
@@ -8549,6 +8552,7 @@ static void api_group_read(const char *group)
     s_gw.to[0] = 0;
     s_gw.not_before_s = 0;
     snprintf(s_gw.until, sizeof s_gw.until, "%s", s_gw_seen[slot].until);
+    snprintf(s_gw.busy, sizeof s_gw.busy, "%s", s_gw_seen[slot].busy);
     s_gw_ask.pages = 0;
     s_gw.pending = true;
 }
@@ -8568,10 +8572,16 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
     s_gw_stat.last_code = c;
     if (c == 202) return true;
     s_gw_ask.id[0] = 0;
+    for (int i = 0; c != 429 && i < GW_SEEN; i++)   /* it answers again */
+        if (strcasecmp(s_gw_seen[i].busy, rfrom) == 0) s_gw_seen[i].busy[0] = 0;
     if (c == 429) {
         s_gw_stat.busy++;
         /* One replay per asker at a time (the catch-up's may be running
-         * there): asked again at a read a minute on. */
+         * there): asked again at a read a minute on, another holder
+         * first. */
+        for (int i = 0; i < GW_SEEN; i++)
+            if (strcmp(s_gw_seen[i].group, s_gw_ask.group) == 0)
+                snprintf(s_gw_seen[i].busy, sizeof s_gw_seen[0].busy, "%s", rfrom);
         gw_unasked(s_gw_ask.group);
         return true;
     }
@@ -8646,8 +8656,9 @@ static void gw_pump(void)
 {
     if (!s_gw.pending) return;
     if ((uint32_t)(esp_timer_get_time() / 1000000) < s_gw.not_before_s) return;
-    char group[17], cont_to[XPRS_CALL_LEN], until[24];
+    char group[17], cont_to[XPRS_CALL_LEN], until[24], busy[XPRS_CALL_LEN];
     snprintf(group, sizeof group, "%s", s_gw.group);
+    snprintf(busy, sizeof busy, "%s", s_gw.busy);
     snprintf(cont_to, sizeof cont_to, "%s", s_gw.to);
     snprintf(until, sizeof until, "%s", s_gw.until);
     const uint8_t turn = s_gw.turn;
@@ -8694,6 +8705,15 @@ static void gw_pump(void)
         gw_unasked(group);
         return;
     }
+    /* The holder that was busy goes last, if anybody else may hold it. */
+    for (int i = 0; busy[0] && n > 1 && i < n - 1; i++)
+        if (strcasecmp(cand[i], busy) == 0) {
+            char b[XPRS_CALL_LEN];
+            memcpy(b, cand[i], sizeof b);
+            memmove(cand[i], cand[i + 1], (size_t)(n - 1 - i) * sizeof cand[0]);
+            memcpy(cand[n - 1], b, sizeof b);
+            break;
+        }
 
     char since[24], ts[24];
     struct tm tmv;
@@ -8704,7 +8724,7 @@ static void gw_pump(void)
     gmtime_r(&t1, &tmv);
     strftime(ts, sizeof ts, "%Y-%m-%d_%H:%M:%S", &tmv);
     for (int k = 0; k < n; k++) {
-        const char *to = cand[(turn + k) % n];
+        const char *to = cand[((busy[0] && n > 1 ? 0 : turn) + k) % n];
         char ask[XPRSIDX_WIRE_MAX + 1];
         xprs_t p;
         xprs_init(&p);
