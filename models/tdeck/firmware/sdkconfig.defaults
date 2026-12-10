@@ -593,3 +593,7 @@ CONFIG_MBEDTLS_PEM_WRITE_C=n
 CONFIG_MBEDTLS_X509_CSR_PARSE_C=n
 CONFIG_MBEDTLS_SERVER_SSL_SESSION_TICKETS=n
 CONFIG_LITTLEFS_ASSERTS=n
+# A failed assert still stops the board with its backtrace (addr2line names
+# the line); only the file/line/expression strings go. The 2 MB slot was
+# 165 bytes short for the next change after LittleFS (2026-12-10).
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
