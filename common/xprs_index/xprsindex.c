@@ -206,6 +206,7 @@ static bool xi_ts_future(uint32_t ts)
  * the first count of the kinds): then slice after slice, the queue drained
  * before each. */
 #define XI_BUSY_EVERY_MS   20
+#define XI_CALM_EVERY_MS   200   /* between slices of a retirement that can wait */
 
 /* ── On-disk shapes ─────────────────────────────────────────────────────── */
 
@@ -3586,7 +3587,15 @@ static void xi_writer_task(void *arg)
     xprsidx_t *st = (xprsidx_t *)arg;
     for (;;) {
         /* The tick is the floor, not the only wake: a filling ring notifies. */
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(st->busy ? XI_BUSY_EVERY_MS
+        /* A retirement that is not urgent leaves the store alone a while
+         * between its slices: at 20 ms a C3 whose store sits at its budget
+         * held the lock over 90% of the time, and every reader and the
+         * receive path waited behind it (2026-12-10). Urgent (well over the
+         * budget, or the volume short) keeps the short breath. */
+        const bool calm = st->busy && !st->ev.tight &&
+            !(st->max_bytes && st->used_bytes > st->max_bytes + st->max_bytes / 8u) &&
+            !st->purge_upto;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(calm ? XI_CALM_EVERY_MS : st->busy ? XI_BUSY_EVERY_MS
                                                          : XI_DRAIN_EVERY_MS));
         if (st->closing) {                /* close() wants the store back */
             st->writer_gone = true;
