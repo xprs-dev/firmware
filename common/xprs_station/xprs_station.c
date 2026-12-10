@@ -930,7 +930,8 @@ bool xst_heard(const char *call, int in_range_sec)
     return fresh;
 }
 
-bool xst_heard_direct(const char *call, const char *bearer, int in_range_sec)
+static bool heard_on(const char *call, const char *bearer, int in_range_sec,
+                     bool direct)
 {
     if (!call || !call[0] || !bearer) return false;
     chat_ensure();
@@ -940,7 +941,7 @@ bool xst_heard_direct(const char *call, const char *bearer, int in_range_sec)
     bool fresh = false;
     LOCK();
     for (int i = 0; i < XST_SEEN_MAX; i++) {
-        if (!s_seen[i].call[0] || s_seen[i].hops) continue;
+        if (!s_seen[i].call[0] || (direct && s_seen[i].hops)) continue;
         if (strcmp(s_seen[i].bearer, bearer) != 0) continue;
         char b[XPRS_CALL_LEN];
         xst_base(s_seen[i].call, b, sizeof b);
@@ -952,6 +953,16 @@ bool xst_heard_direct(const char *call, const char *bearer, int in_range_sec)
     }
     UNLOCK();
     return fresh;
+}
+
+bool xst_heard_direct(const char *call, const char *bearer, int in_range_sec)
+{
+    return heard_on(call, bearer, in_range_sec, true);
+}
+
+bool xst_heard_on(const char *call, const char *bearer, int in_range_sec)
+{
+    return heard_on(call, bearer, in_range_sec, false);
 }
 
 int xst_chat(xst_chat_t *out, int max)

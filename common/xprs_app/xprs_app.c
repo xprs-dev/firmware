@@ -50,6 +50,7 @@
 #include "xprsble.h"
 #include "xprslora.h"
 #include "lr_worth.h"
+#include "xb_worth.h"
 #include "xprsrns.h"
 #include "xprsid.h"
 #include "xprssig.h"
@@ -4601,6 +4602,30 @@ static uint32_t qos_epoch(void)
     return xst_epoch_now();
 }
 
+/* The iGate rule (xb_worth.h): what the bearer [to] is missing of a packet
+ * heard on [from]. Asked for Bluetooth, the LAN and ESP-NOW; LoRa has its
+ * own (lr_worth, xb_qos). */
+static uint32_t xw_now_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
+static bool bridge_worth(const char *wire, int len, from_t from, const char *to)
+{
+    static bool s_xw_ready;
+    if (!s_xw_ready) {
+        const xw_hooks_t h = { xst_heard_direct, xst_heard_on, xst_epoch_now,
+                                xw_now_s };
+        xw_init(&h);
+        s_xw_ready = true;
+    }
+    static const char *const names[] = { "lan", "espnow", "lora", "ble", "rns" };
+    const xw_why_t why = xw_worth(wire, len, names[from], to);
+    if (why != XW_OK) {
+        static const char *const whys[] = { "ok", "stale", "had it", "not there",
+                                            "too soon" };
+        ESP_LOGD(TAG, "bridge %s->%s: not carried (%s)", names[from], to, whys[why]);
+    }
+    return why == XW_OK;
+}
+
 static void bridge_out(const char *wire, int len, from_t from)
 {
     if (command_to_us(wire, len)) return;
@@ -4627,11 +4652,14 @@ static void bridge_out(const char *wire, int len, from_t from)
     bool lora_ok = xprs_reach_admits(scope, lora_reach()) && lora_worth(wire, len);
 
     /* Onto the other bearers. */
-    if (from != FROM_LAN  && igate)  xprslan_offer(wire, len);
-    if (from != FROM_NOW  && bridge) xprsnow_offer(wire, len);
+    if (from != FROM_LAN  && igate && bridge_worth(wire, len, from, "lan"))
+        xprslan_offer(wire, len);
+    if (from != FROM_NOW  && bridge && bridge_worth(wire, len, from, "espnow"))
+        xprsnow_offer(wire, len);
     if (from != FROM_LORA && bridge && lora_ok)
         xprslora_offer(wire, len);
-    if (from != FROM_BLE  && bridge) xprsble_offer(wire, len);
+    if (from != FROM_BLE  && bridge && bridge_worth(wire, len, from, "ble"))
+        xprsble_offer(wire, len);
     if (from != FROM_RNS  && bridge && !local) {
         /* Relayed like on every other bearer: with this station in via:
          * (section 9). The radio legs append it in xb_offer; this one sent

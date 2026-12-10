@@ -543,6 +543,15 @@ reuse potential.
 - **`lr_worth(wire, len, xprs_channel)`** — `common/xprs_bearer_lora/lr_worth.c`.
   What deserves LoRa airtime on a shared mesh channel. Apply it on every path
   that puts somebody else's packet on LoRa (digipeat and bridge), not only one.
+- **`xw_worth(wire, len, from, to)`** — `common/xprs_bearer/xb_worth.c`
+  (2026-12-10). What one short-range bearer (Bluetooth, the LAN, ESP-NOW) is
+  missing of a packet heard on another: the APRS iGate's rule. A person's
+  words always; addressed traffic only toward an addressee heard there and
+  not here; station talk (asks, answers, file pieces) for nobody else;
+  beacons once per author and type per 30 min toward a radio, 10 toward the
+  LAN; old replays never. `xw_kind` sorts a packet into said / beacon /
+  machine. Dart twin: core `xprs_bridge.dart` (`xprsBridgeKind`,
+  `XprsBridge.worthBridging`); keep the two rule for rule.
 
 ## Opening NVS (common/xprs_common/xprs_nvs_guard.c, 2026-12-01)
 

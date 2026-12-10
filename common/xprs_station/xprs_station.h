@@ -272,6 +272,9 @@ bool xst_heard(const char *call, int in_range_sec);
  * of a constrained bearer -- is the destination here, or reached already on
  * a cheaper one. Any task. */
 bool xst_heard_direct(const char *call, const char *bearer, int in_range_sec);
+/* Heard on [bearer] in the last [in_range_sec], first-hand or relayed: a
+ * station behind a Bluetooth-only board that carries LoRa is on Bluetooth. */
+bool xst_heard_on(const char *call, const char *bearer, int in_range_sec);
 
 /* Series for the stats charts. view 0 = last 24 ten-minute buckets,
  * 1 = last 24 hours, 2 = last 30 days. Returns the point count written
