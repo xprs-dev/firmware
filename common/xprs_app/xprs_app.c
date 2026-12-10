@@ -8661,11 +8661,13 @@ static void gw_unasked(const char *group)
             s_gw_seen[i].again_s = now_s + 60;
 }
 
-/* The newest record's ts: (epoch), for the sweep's floor. */
+/* The newest ts: (epoch) among the records it is shown, for the sweep's
+ * floor. The last stored is not the newest said: a replay stores old ones
+ * last. */
 static bool gw_newest_cb(const xprsidx_rec_t *rec, void *ctx)
 {
-    *(uint32_t *)ctx = rec->ts;
-    return false;
+    if (rec->ts > *(uint32_t *)ctx) *(uint32_t *)ctx = rec->ts;
+    return true;
 }
 
 static void gw_pump(void)
@@ -8748,7 +8750,7 @@ static void gw_pump(void)
             .type = -1,
             .types = xprsidx_type_mask("message"),
             .only = group,
-            .limit = 1,
+            .limit = 64,
             .newest_first = true,
             .trusted = true,
         };
