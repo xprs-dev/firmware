@@ -121,7 +121,11 @@ CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
 # default. Six still carries a station and a softAP; the dynamic pools grow
 # only under load, and are capped where the M5Stack caps them.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=12
+# Eight, not twelve (2026-12-10): a received packet holds its buffer until
+# its socket is read, and while the archive held its store for a second the
+# twelve took 19 KB of a heap that had 28, down to 2 KB. With eight the
+# driver drops what does not fit instead; the LAN says it again.
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
 
 # ── Small TCP segments: the fix that made the web work with BLE on ───────

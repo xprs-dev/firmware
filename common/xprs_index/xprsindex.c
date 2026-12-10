@@ -197,6 +197,11 @@ static bool xi_ts_future(uint32_t ts)
  * leaving the card free the rest of the time.
  */
 #define XI_DRAIN_EVERY_MS  2000
+/* Type-tail entries held before they are written (xi_tail_close): a writer
+ * pass is rarely more than the queue. */
+#define XI_TPEND_N  64
+/* The longest a written record that is not mail waits for xi_sync_card. */
+#define XI_SYNC_EVERY_US  (15 * 1000 * 1000)
 /* ...except while there is housekeeping under way (a retirement, a clear,
  * the first count of the kinds): then slice after slice, the queue drained
  * before each. */
@@ -315,8 +320,14 @@ struct xprsidx_s {
     uint32_t read_first;
     uint32_t read_size;       /* that segment's size when it was opened */
     bool     read_missing;    /* read_first would not open: do not ask again */
-    FILE    *tail_fp;         /* the one open type tail (see xi_type_append) */
-    int      tail_type;       /* which type it is, -1 = none */
+    /* Type-tail entries not yet on the card, in the order written (see
+     * xi_tail_close). */
+    uint32_t tpend_idx[XI_TPEND_N];
+    uint8_t  tpend_type[XI_TPEND_N];
+    uint16_t tpend_n;
+    uint32_t unsynced;        /* records written since the last xi_sync_card */
+    int64_t  synced_us;       /* when that was */
+    bool     sync_now;        /* mail among them: no waiting */
     uint32_t tail_warned;     /* bit per type already complained about */
     xi_zone_t active_zone;    /* the active segment's entry, in RAM */
     uint32_t active_zone_no;
@@ -615,12 +626,6 @@ static FILE *xi_fopen_pressed(xprsidx_t *st, const char *path, const char *mode)
         f = fopen(path, mode);
         if (f) return f;
     }
-    /* Still nothing: the tail is a cache too, reopened on the next append of
-     * that type. Give it up rather than lose the write. */
-    if (st->tail_fp) {
-        xi_tail_close(st);
-        f = fopen(path, mode);
-    }
     return f;
 }
 
@@ -645,7 +650,7 @@ static void xi_zone_write(xprsidx_t *st, uint32_t n, const xi_zone_t *z)
     FILE *f = xi_fopen_pressed(st, path, "r+b");
     if (!f) f = xi_fopen_pressed(st, path, "w+b");
     if (!f) {
-        /* Say it. This is reached with active_fp AND tail_fp still held (see
+        /* Say it. This is reached with active_fp still held (see
          * xi_sync_card), so a descriptor pool sized for the subsystems rather
          * than the handles leaves the zone map silently unwritten -- and
          * xprsindex_open() rebuilds newest_ts from that map, so catch-up
@@ -745,25 +750,23 @@ static void xi_zone_touch(xprsidx_t *st, const xi_rec_t *r)
 
 /* ── Type tails ─────────────────────────────────────────────────────────── */
 
-/* One tail file stays open. Traffic arrives in runs of the same type, so this
- * turns the common case into a write with no open at all — and an open on this
- * FAT mount costs about 10 ms, which is most of what an append used to be. */
+/* The type tails are written a writer pass at a time, not a record at a
+ * time. One file stayed open and was closed at every change of type, and
+ * mixed traffic changes type at almost every record: on a board's own flash,
+ * where the files share one sector buffer, each close wrote the directory
+ * entry and the FAT, and a record cost 230 to 670 ms of the store's lock
+ * (C3, 2026-12-10). Now each type's entries go down with one open and one
+ * close per pass. Every reader comes through xi_sync, which calls this, so a
+ * query never misses what is still pending. */
 static void xi_tail_close(xprsidx_t *st)
 {
-    if (st->tail_fp) { fclose(st->tail_fp); st->tail_fp = NULL; }
-    st->tail_type = -1;
-}
-
-static void xi_type_append(xprsidx_t *st, int type, uint32_t index)
-{
-    /* See the reader: 0 cannot be told from a hole, so it is never stored. */
-    if (index == 0) return;
-    if (st->tail_type != type) {
-        xi_tail_close(st);
+    for (uint16_t i = 0; i < st->tpend_n; i++) {
+        const uint8_t type = st->tpend_type[i];
+        if (type == 0xFF) continue;                  /* written with an earlier type */
         char path[96];
         xi_type_path(st, path, sizeof path, type);
-        st->tail_fp = fopen(path, "ab");
-        if (!st->tail_fp) {
+        FILE *f = fopen(path, "ab");
+        if (!f) {
             /* Loud, and only once per type: a tail that never opens means
              * "the most recent N of this type" silently answers nothing, and
              * the store looks healthy while it does. */
@@ -773,11 +776,25 @@ static void xi_type_append(xprsidx_t *st, int type, uint32_t index)
                         "empty until the index is rebuilt", path, errno,
                         xprsidx_type_name(type));
             }
-            return;
         }
-        st->tail_type = type;
+        for (uint16_t j = i; j < st->tpend_n; j++) {
+            if (st->tpend_type[j] != type) continue;
+            if (f) fwrite(&st->tpend_idx[j], sizeof st->tpend_idx[j], 1, f);
+            st->tpend_type[j] = 0xFF;
+        }
+        if (f) fclose(f);
     }
-    fwrite(&index, sizeof index, 1, st->tail_fp);
+    st->tpend_n = 0;
+}
+
+static void xi_type_append(xprsidx_t *st, int type, uint32_t index)
+{
+    /* See the reader: 0 cannot be told from a hole, so it is never stored. */
+    if (index == 0 || type < 0 || type > 254) return;
+    if (st->tpend_n >= XI_TPEND_N) xi_tail_close(st);
+    st->tpend_idx[st->tpend_n] = index;
+    st->tpend_type[st->tpend_n] = (uint8_t)type;
+    st->tpend_n++;
 }
 
 /* Newest-last, so the most recent N are the last N entries. */
@@ -1264,7 +1281,6 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
     if (!st) return NULL;
     xi_copy(st->dir, sizeof st->dir, dir, -1);
     st->epoch = 'A';
-    st->tail_type = -1;
     if (recs < XI_RECS_MIN || recs > 0xFFFFu) recs = XI_RECS_PER_SEG;
     st->recs = recs;
 #ifndef XPRSIDX_HOST_TEST
@@ -2486,6 +2502,13 @@ static void xi_evict_finish(xprsidx_t *st)
     char path[96];
     xi_seg_path(st, path, sizeof path, first);
     xi_read_close(st);
+    /* What was carried forward is on the card before the only other copy
+     * goes: a power cut between the two must not lose held mail. */
+    if (st->ev.carried) {
+        xi_sync_card(st);
+        st->unsynced = 0;
+        st->sync_now = false;
+    }
     unlink(path);
     st->nseg--;
     st->used_bytes = st->used_bytes > st->ev.seg_size ? st->used_bytes - st->ev.seg_size : 0;
@@ -3239,7 +3262,7 @@ static void xi_sync_card(xprsidx_t *st)
      * card leave the file LONGER than its contents — the reader then finds
      * zeroes where the newest entries should be, and "the most recent N of this
      * type" answers nothing while the records sit safely in their segment. */
-    if (st->tail_fp) { fflush(st->tail_fp); XI_FSYNC(st->tail_fp); }
+    xi_tail_close(st);   /* written and closed: the size is on the card */
     xi_zone_flush(st);
 }
 
@@ -3595,13 +3618,36 @@ static void xi_writer_task(void *arg)
 
             /* The queue exists to move work off the thread that heard the
              * packet; judging authorship is more of the same work, and the
-             * record is about to be written by this task anyway. */
-            if (xi_judge_rec(st, &rec)) {
+             * record is about to be written by this task anyway. Judged with
+             * the store let go: a signature takes 250 to 400 ms on a C3 and
+             * reads nothing of the store, and the lock held through it was
+             * what every reader and the receive path waited on (2026-12-10). */
+            XI_UNLOCK(st);
+            int64_t t0 = esp_timer_get_time();
+            bool keep = xi_judge_rec(st, &rec);
+            int64_t t1 = esp_timer_get_time();
+            XI_LOCK(st);
+            if (keep) {
                 if (rec.type == XI_T_MAILBOX && (rec.flags & XI_F_VERIFIED))
                     xi_decl_note_rec(st, &rec);
                 xi_write_rec(st, &rec);
                 n++;
-            } else {
+                /* Custody, not every d:: a message or receipt for somebody,
+                 * what was left here first-hand, a mailbox declaration. The
+                 * stations' cmd:history asks carry d: too, and were most of
+                 * the traffic. */
+                if ((rec.flags & XI_F_LEFT) || rec.type == XI_T_MAILBOX ||
+                    ((rec.flags & XI_F_MAIL) &&
+                     (rec.type == XI_T_MESSAGE || rec.type == XI_T_RECEIPT)))
+                    st->sync_now = true;
+            }
+            int64_t t2 = esp_timer_get_time();
+            /* Where a slow record's time went: the signature or the card. */
+            if (t2 - t0 >= 500000)
+                XI_LOGW("writer: one record %d ms: judge %d (unlocked), write %d (type %d)",
+                        (int)((t2 - t0) / 1000), (int)((t1 - t0) / 1000),
+                        (int)((t2 - t1) / 1000), (int)rec.type);
+            if (!keep) {
                 /* Counted when it was accepted, on the task that heard it;
                  * the judgement happens here, so the correction does too.
                  * (The host judges inside the accept instead, where the
@@ -3616,7 +3662,21 @@ static void xi_writer_task(void *arg)
         if (n || st->purge_upto || st->trim || st->ev.on ||
             (!st->kc_valid && st->kc_go)) {
             XI_LOCK(st);
-            if (n) xi_sync_card(st);
+            int64_t h0 = esp_timer_get_time();
+            /* On the card at once when mail was written (a message left with
+             * a station must survive its power going); the rest at most every
+             * XI_SYNC_EVERY_US. Each sync writes the directory entry and the
+             * FAT, 0.4 to 1.2 s on a C3's flash, and ran after every pass of
+             * two seconds (2026-12-10). Readers never need it: the active
+             * segment is read through the handle that writes it. */
+            st->unsynced += (uint32_t)n;
+            if (st->unsynced && (st->sync_now || h0 - st->synced_us >= XI_SYNC_EVERY_US)) {
+                xi_sync_card(st);
+                st->unsynced = 0;
+                st->sync_now = false;
+                st->synced_us = h0;
+            }
+            int64_t h1 = esp_timer_get_time();
             /* Over budget? One slice of a retirement per pass, so what was
              * heard meanwhile is written first (36.11: mail carries forward,
              * the spool goes first). Once it has nothing to give, a lowered
@@ -3625,7 +3685,9 @@ static void xi_writer_task(void *arg)
             /* And a slice of the first count, whether or not a retirement
              * is under way: on a store that sits at its budget one always
              * is, and the count waited behind it for ever (C3). */
+            int64_t h2 = esp_timer_get_time();
             xi_kc_walk(st, UINT32_MAX);
+            int64_t h3 = esp_timer_get_time();
             if (st->decl_dirty) xi_decl_save(st);
             if (st->reg_dirty) xi_reg_save(st);
             if (st->served_dirty) xi_served_save(st);
@@ -3634,6 +3696,11 @@ static void xi_writer_task(void *arg)
                 xi_kc_save(st);
                 st->kc_saved_ms = now_ms;
             }
+            int64_t h4 = esp_timer_get_time();
+            if (h4 - h0 >= 500000)
+                XI_LOGW("writer: housekeeping %d ms: sync %d, evict %d, count %d, saves %d (%d written)",
+                        (int)((h4 - h0) / 1000), (int)((h1 - h0) / 1000), (int)((h2 - h1) / 1000),
+                        (int)((h3 - h2) / 1000), (int)((h4 - h3) / 1000), n);
             XI_UNLOCK(st);
         }
         /* Work left: come back after a breath, not after the drain period.

@@ -1,4 +1,6 @@
 /* xapi_wc.c -- see the header. */
+#include "esp_heap_caps.h"
+#include "sdkconfig.h"
 #include "xapi_wc.h"
 
 #include <stdio.h>
@@ -1036,6 +1038,8 @@ static const char k_pm_roots[] =
     "/q4AaOeMSQ+2b1tbFfLn\n"
     "-----END CERTIFICATE-----\n";
 
+#define PM_HEAP_NEED (44 * 1024)
+
 static void pm_fetch_task(void *arg)
 {
     (void)arg;
@@ -1099,6 +1103,28 @@ void xapi_wc_net_up(void)
     uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000);
     if (s_pm_asked && up - s_pm_asked_s < 12 * 3600) return;
     if (s_pm_failed_s && up - s_pm_failed_s < s_pm_wait_s) return;
+    /* A TLS session, its task's stack and the buffers: about 40 KB of the
+     * one SRAM. A C3 with its radios up has under 30 KB, and the attempt
+     * took it down to 2 KB at every start and failed anyway (2026-12-10).
+     * Without the room the list it keeps stands, said once a boot. */
+    /* A C3 without PSRAM never has it once its radios are up, whatever the
+     * moment says: the fetch began at 75 KB free, before BLE and the
+     * hotspot took theirs, and the two together reached 2 KB. */
+    bool no_room = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < PM_HEAP_NEED;
+#if CONFIG_IDF_TARGET_ESP32C3 && !CONFIG_SPIRAM
+    no_room = true;
+#endif
+    if (no_room && !heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) {
+        static bool said;
+        if (!said) {
+            said = true;
+            ESP_LOGW(TAG, "public rooms: the moderators' list is not read here (%u KB free, "
+                          "a TLS session needs %u); the one kept stands",
+                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                     (unsigned)(PM_HEAP_NEED / 1024));
+        }
+        return;
+    }
     s_pm_fetching = true;
     if (xTaskCreate(pm_fetch_task, "pmods", 8192, NULL, 3, NULL) != pdPASS) s_pm_fetching = false;
 }
