@@ -8469,8 +8469,14 @@ static struct {
     uint8_t turn;              /* which holder in the list to ask */
     char to[XPRS_CALL_LEN];    /* a continuation: this peer, ... */
     char until[24];            /* ... older than this (its 206's until:) */
+    uint32_t not_before_s;     /* a next page waits for this (uptime) */
     volatile bool pending;
 } s_gw;
+
+/* A page every 25 s: a board writing a burst while its page reads the
+ * store drops what arrives meanwhile, the C3 most (it holds the store for
+ * seconds per read). Eight pages take three minutes. */
+#define GW_PAGE_GAP_S 25
 
 /* The group ask out now: a 206 to it is followed (25.2.1), a page at a
  * time, at most GW_PAGES pages. */
@@ -8531,6 +8537,7 @@ static void api_group_read(const char *group)
     snprintf(s_gw.group, sizeof s_gw.group, "%s", group);
     s_gw.turn = s_gw_seen[slot].turn;
     s_gw.to[0] = 0;
+    s_gw.not_before_s = 0;
     snprintf(s_gw.until, sizeof s_gw.until, "%s", s_gw_seen[slot].until);
     s_gw_ask.pages = 0;
     s_gw.pending = true;
@@ -8565,6 +8572,7 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
         snprintf(s_gw.group, sizeof s_gw.group, "%s", s_gw_ask.group);
         snprintf(s_gw.to, sizeof s_gw.to, "%s", rfrom);
         snprintf(s_gw.until, sizeof s_gw.until, "%s", until);
+        s_gw.not_before_s = (uint32_t)(esp_timer_get_time() / 1000000) + GW_PAGE_GAP_S;
         s_gw.pending = true;
         ESP_LOGI(TAG, "group %s: %s has more, continuing until %s",
                  s_gw.group, rfrom, until);
@@ -8630,6 +8638,7 @@ static void gw_unasked(const char *group)
 static void gw_pump(void)
 {
     if (!s_gw.pending) return;
+    if ((uint32_t)(esp_timer_get_time() / 1000000) < s_gw.not_before_s) return;
     char group[17], cont_to[XPRS_CALL_LEN], until[24];
     snprintf(group, sizeof group, "%s", s_gw.group);
     snprintf(cont_to, sizeof cont_to, "%s", s_gw.to);
