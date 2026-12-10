@@ -2797,6 +2797,7 @@ static bool pol_priority_hook(const char *wire, int len)
 static void ota_answer(const char *to, const char *bearer, const char *id,
                        int code, const char *msg);
 static void idx_air(const char *bearer, const char *wire, int len);
+static bool gw_result(const xprs_t *sp, const char *rfrom);
 static void reply_air(const char *ask_bearer, const char *asker,
                       const char *wire, int len);
 
@@ -4224,6 +4225,9 @@ static void seen_note_ex(const char *wire, int len, const char *bearer,
         if (strcmp(rtype, "result") == 0) {
             /* The answer to our own ask, addressed to us. */
             char rto[XPRS_CALL_LEN], code[8];
+            if (xprs_get_str(&sp, "d", rto, sizeof rto) && is_self(rto) &&
+                gw_result(&sp, rfrom))
+                break;
             cu_peer_t *r = cu_find(rfrom, false);
             if (!r || !r->await) break;
             if (!xprs_get_str(&sp, "d", rto, sizeof rto)) break;
@@ -8463,8 +8467,28 @@ static void miss_pump(void)
 static struct {
     char group[17];
     uint8_t turn;              /* which holder in the list to ask */
+    char to[XPRS_CALL_LEN];    /* a continuation: this peer, ... */
+    char until[24];            /* ... older than this (its 206's until:) */
     volatile bool pending;
 } s_gw;
+
+/* The group ask out now: a 206 to it is followed (25.2.1), a page at a
+ * time, at most GW_PAGES pages. */
+#define GW_PAGES 8
+static struct {
+    char id[XPRS_ID_LEN];
+    char group[17];
+    uint8_t pages;
+} s_gw_ask;
+
+/* What the group fetch did, for /api/xprs/peers: the log ring turns over
+ * in seconds on a busy LAN. */
+static struct {
+    uint32_t asks, busy, unasked, done;
+    char group[17], to[XPRS_CALL_LEN];
+    int last_code;
+    uint32_t at_s;
+} s_gw_stat;
 
 static struct {
     char group[17];
@@ -8495,7 +8519,50 @@ static void api_group_read(const char *group)
     s_gw_seen[slot].at_s = now_s;
     snprintf(s_gw.group, sizeof s_gw.group, "%s", group);
     s_gw.turn = s_gw_seen[slot].turn;
+    s_gw.to[0] = 0;
+    s_gw.until[0] = 0;
+    s_gw_ask.pages = 0;
     s_gw.pending = true;
+}
+
+static void gw_unasked(const char *group);
+
+/* A t:result to us: if it answers the group ask with a 206, the next page
+ * is parked for idx_task. True when it was ours (the catch-up leaves it). */
+static bool gw_result(const xprs_t *sp, const char *rfrom)
+{
+    char rr[XPRS_ID_LEN], code[8], until[24];
+    if (!s_gw_ask.id[0] || !xprs_get_str(sp, "r", rr, sizeof rr) ||
+        strcmp(rr, s_gw_ask.id) != 0)
+        return false;
+    if (!xprs_get_str(sp, "code", code, sizeof code)) return true;
+    const int c = atoi(code);
+    s_gw_stat.last_code = c;
+    if (c == 202) return true;
+    s_gw_ask.id[0] = 0;
+    if (c == 429) {
+        s_gw_stat.busy++;
+        /* One replay per asker at a time (the catch-up's may be running
+         * there): asked again at a read a minute on. */
+        ESP_LOGI(TAG, "group %s: %s is busy (429), again in a minute",
+                 s_gw_ask.group, rfrom);
+        gw_unasked(s_gw_ask.group);
+        return true;
+    }
+    if (c == 206 && xprs_get_str(sp, "until", until, sizeof until) &&
+        s_gw_ask.pages < GW_PAGES && !s_gw.pending) {
+        snprintf(s_gw.group, sizeof s_gw.group, "%s", s_gw_ask.group);
+        snprintf(s_gw.to, sizeof s_gw.to, "%s", rfrom);
+        snprintf(s_gw.until, sizeof s_gw.until, "%s", until);
+        s_gw.pending = true;
+        ESP_LOGI(TAG, "group %s: %s has more, continuing until %s",
+                 s_gw.group, rfrom, until);
+    } else {
+        s_gw_stat.done++;
+        ESP_LOGI(TAG, "group %s: %s answered %d after %u page(s)",
+                 s_gw_ask.group, rfrom, c, (unsigned)s_gw_ask.pages);
+    }
+    return true;
 }
 
 /* Adds [call] to the comma list [out] unless it is us or already there. */
@@ -8529,15 +8596,29 @@ static const char *gw_send(const char *call, const char *ask, int an)
     return NULL;
 }
 
+/* Nobody could be asked for [group] (just booted: no archiver met yet).
+ * That read does not count against the ten minutes: the next read a minute
+ * on tries again. */
+static void gw_unasked(const char *group)
+{
+    const uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    s_gw_stat.unasked++;
+    for (int i = 0; i < GW_SEEN; i++)
+        if (strcmp(s_gw_seen[i].group, group) == 0)
+            s_gw_seen[i].at_s = now_s > GW_AGAIN_S - 60 ? now_s - (GW_AGAIN_S - 60) : 0;
+}
+
 static void gw_pump(void)
 {
     if (!s_gw.pending) return;
-    char group[17];
+    char group[17], cont_to[XPRS_CALL_LEN], until[24];
     snprintf(group, sizeof group, "%s", s_gw.group);
+    snprintf(cont_to, sizeof cont_to, "%s", s_gw.to);
+    snprintf(until, sizeof until, "%s", s_gw.until);
     const uint8_t turn = s_gw.turn;
     s_gw.pending = false;
     const uint32_t now = xst_epoch_now();
-    if (!now || !s_call[0]) return;
+    if (!now || !s_call[0]) { gw_unasked(group); return; }
 
     /* Who may hold it: those the gossip heard carry it (12.9), the
      * archivers the operator named, then the archivers met here. A peer
@@ -8565,13 +8646,18 @@ static void gw_pump(void)
         }
     char cand[8][XPRS_CALL_LEN];
     int n = 0;
+    if (cont_to[0]) {                  /* the next page, from the same peer */
+        snprintf(cand[n++], XPRS_CALL_LEN, "%s", cont_to);
+        list[0] = 0;
+    }
     for (char *t = strtok(list, ","); t && n < 8; t = strtok(NULL, ",")) {
         cu_peer_t *r = cu_find(t, false);
         if (r && r->await) continue;
         snprintf(cand[n++], XPRS_CALL_LEN, "%s", t);
     }
     if (!n) {
-        ESP_LOGI(TAG, "group %s read here: nobody to ask for it", group);
+        ESP_LOGI(TAG, "group %s read here: nobody to ask for it yet", group);
+        gw_unasked(group);
         return;
     }
 
@@ -8596,16 +8682,27 @@ static void gw_pump(void)
         xprs_put(&p, "kind", "identity,moderate,message,reaction");
         xprs_put(&p, "only", group);
         xprs_put(&p, "since", since);
+        if (until[0]) xprs_put(&p, "until", until);
         int an = xprs_encode(&p, ask, sizeof ask);
         if (an <= 0) return;
         an = sign_wire(ask, an, sizeof ask);
         const char *lane = gw_send(to, ask, an);
         if (lane) {
-            ESP_LOGI(TAG, "group %s read here: asked %s for it on %s", group, to, lane);
+            if (xprs_parse(ask, an, &p)) xprs_id(&p, s_gw_ask.id);
+            snprintf(s_gw_ask.group, sizeof s_gw_ask.group, "%s", group);
+            s_gw_ask.pages++;
+            s_gw_stat.asks++;
+            s_gw_stat.last_code = 0;
+            s_gw_stat.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
+            snprintf(s_gw_stat.group, sizeof s_gw_stat.group, "%s", group);
+            snprintf(s_gw_stat.to, sizeof s_gw_stat.to, "%s", to);
+            ESP_LOGI(TAG, "group %s read here: asked %s for it on %s%s%s", group,
+                     to, lane, until[0] ? " until " : "", until);
             return;
         }
     }
     ESP_LOGI(TAG, "group %s read here: no way to reach who holds it", group);
+    gw_unasked(group);
 }
 
 /* Sends one wire on the bearer an ask arrived on; announcements go on both. */
@@ -12532,6 +12629,16 @@ static int api_peers_json(char *buf, size_t cap)
         first = false;
     }
     if (n < (int)cap) n += snprintf(buf + n, cap - n, "]");
+    if (n < (int)cap)
+        n += snprintf(buf + n, cap - n,
+            ",\"groupFetch\":{\"asks\":%u,\"busy\":%u,\"unasked\":%u,"
+            "\"done\":%u,\"group\":\"%s\",\"to\":\"%s\",\"pages\":%u,"
+            "\"code\":%d,\"asked_ago_s\":%d}",
+            (unsigned)s_gw_stat.asks, (unsigned)s_gw_stat.busy,
+            (unsigned)s_gw_stat.unasked, (unsigned)s_gw_stat.done,
+            s_gw_stat.group, s_gw_stat.to, (unsigned)s_gw_ask.pages,
+            s_gw_stat.last_code,
+            s_gw_stat.at_s ? (int)(now_s - s_gw_stat.at_s) : -1);
 
     xgossip_stats_t g = { 0 };
     xgossip_stats(s_goss, &g);
