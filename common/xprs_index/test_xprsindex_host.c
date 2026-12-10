@@ -2670,6 +2670,91 @@ static void test_held_ids_without_room(const char *dir)
     xprsindex_host_idset_max = 0;
 }
 
+/* A C3's room (2026-12-11): group posts to one room, other traffic around
+ * them, a small store turning over with its mail carried forward. Whatever
+ * the store kept last must be what the room's history answers first, before
+ * and after a restart. */
+typedef struct { int n; uint32_t prev; int out_of_order; char first[64]; } room_walk_t;
+static bool room_collect(const xprsidx_rec_t *r, void *ctx)
+{
+    room_walk_t *w = ctx;
+    if (w->n == 0) {
+        const char *m = strstr(r->wire, "m:");
+        snprintf(w->first, sizeof w->first, "%.40s", m ? m : r->wire);
+    } else if (r->ts > w->prev) {
+        w->out_of_order++;
+    }
+    w->prev = r->ts;
+    w->n++;
+    return true;
+}
+/* The room's newest, asked the three ways the page and the chat ask: every
+ * kind (the record walk), one type (its tail) and a list of types. Each
+ * answer must also run newest first by time. */
+static bool room_newest(xprsidx_t *st, const char *room, char *got, size_t cap)
+{
+    bool ok = true;
+    got[0] = '\0';
+    for (int shape = 0; shape < 3; shape++) {
+        room_walk_t w = {0};
+        xprsidx_query_t q = { .type = -1, .newest_first = true, .limit = 200,
+                              .trusted = true, .only = room };
+        if (shape == 1) q.type = XI_T_MESSAGE;
+        if (shape == 2) q.types = (1u << XI_T_MESSAGE) | (1u << XI_T_REACTION);
+        xprsindex_query(st, &q, room_collect, &w);
+        if (shape == 0) snprintf(got, cap, "%s", w.n ? w.first : "(none)");
+        else if (strcmp(w.first, got) != 0) {
+            snprintf(got + strlen(got), cap - strlen(got), " | shape %d: %s", shape, w.first);
+            ok = false;
+        }
+        if (w.out_of_order || w.n != 200) {
+            snprintf(got + strlen(got), cap - strlen(got), " | shape %d: %d rows, %d out of order",
+                     shape, w.n, w.out_of_order);
+            ok = false;
+        }
+    }
+    return ok;
+}
+static void test_room_answers_its_newest(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open2(dir, 256);
+    xprsindex_set_max_bytes(st, 384u * 1024u);
+    char w[280], want[64], got[300];
+    int post = 0, bad = 0, first_bad = -1;
+    char first_got[300] = "";
+    for (int round = 0; round < 60; round++) {
+        for (int i = 0; i < 40; i++, post++) {
+            /* Each a second after the last, as people write. */
+            int n = snprintf(w, sizeof w, "t:message f:X1ZZZZ d:X5ZZZZ ts:2026-08-13_%02d:%02d:%02d"
+                             " r:%06x m:g %d. a post to the group, as long as people write them",
+                             10 + post / 3600, post / 60 % 60, post % 60, post, post);
+            xprsindex_add(st, w, n, 0, false, 0);
+            n = snprintf(w, sizeof w, "t:message f:X1VTRE ts:" TS_2026
+                         " scope:local m:around %d.", post);
+            xprsindex_add(st, w, n, 0, false, 0);
+            n = snprintf(w, sizeof w, "t:message f:X1PEER d:X1MAIL ts:" TS_2026
+                         " m:letter %d.", post);
+            xprsindex_add(st, w, n, 0, false, 0);
+        }
+        snprintf(want, sizeof want, "m:g %d.", post - 1);
+        bool whole = room_newest(st, "X5ZZZZ", got, sizeof got);
+        if (post > 200 && (!whole || strncmp(got, want, strlen(want)) != 0)) { bad++; if (first_bad < 0) { first_bad = round; snprintf(first_got, sizeof first_got, "%s", got); } }
+    }
+    xprsidx_stats_t s;
+    xprsindex_stats(st, &s);
+    CHECK(bad == 0, "the room's newest was missing in %d of 60 rounds, first at round %d "
+          "(%u held, %u segments): got %.160s", bad, first_bad,
+          (unsigned)s.count, (unsigned)s.segments, first_got);
+    xprsindex_close(st);
+    st = xprsindex_open2(dir, 256);
+    xprsindex_set_max_bytes(st, 384u * 1024u);
+    bool whole = room_newest(st, "X5ZZZZ", got, sizeof got);
+    CHECK(whole && strncmp(got, want, strlen(want)) == 0, "after a restart the room's newest is %.160s, wanted %s",
+          got, want);
+    xprsindex_close(st);
+}
+
 int main(void)
 {
     const char *dir = "/tmp/xprsidx_test";
@@ -2731,6 +2816,7 @@ int main(void)
     test_clear_spares_ours_and_mail(dir);
     test_limit_spares_the_owners(dir);
     test_kinds_follow_eviction(dir);
+    test_room_answers_its_newest(dir);
     rm_rf(dir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -124,6 +124,11 @@ const char *xprsidx_bearer_name(int code);
  * for XI_LEFT_KEEP_S unless it says until: itself. */
 #define XI_F_LEFT      0x20
 #define XI_LEFT_KEEP_S (365u * 86400u)
+/* Written again by a retirement (XPRS.md 36.11): its index is new, its
+ * time is not. A newest-first answer puts it back where its time says, or
+ * a turnover of carried group posts hides everything said since behind them
+ * (a C3's room, 2026-12-11). */
+#define XI_F_CARRIED   0x40
 
 /**
  * How a record's authorship should be presented (XPRS.md section 9.1). Derived

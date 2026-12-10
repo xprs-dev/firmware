@@ -3164,6 +3164,7 @@ static bool xi_evict_step(xprsidx_t *st, uint32_t budget)
         if (st->ev.purge) {
             if (kind == XI_K_OTHERS) continue;
             if (r.flags & XI_F_MAIL) xi_auth_add(st, r.from);
+            r.flags |= XI_F_CARRIED;
             r.index = st->next_index++;
             if (xi_write_rec(st, &r)) st->ev.carried++;
             continue;
@@ -3194,6 +3195,7 @@ static bool xi_evict_step(xprsidx_t *st, uint32_t budget)
         if (cls == 1 &&
             !(r.type == XI_T_IDENTITY && xi_auth_has(st, r.from))) continue;
         if (r.flags & XI_F_MAIL) xi_auth_add(st, r.from);
+        r.flags |= XI_F_CARRIED;
         r.index = st->next_index++;
         if (xi_write_rec(st, &r)) st->ev.carried++;
     }
@@ -3847,16 +3849,148 @@ static void xi_sync_card(xprsidx_t *st)
 #define XI_TAIL_WINDOW   32
 #define XI_TAIL_MAX_SCAN 4096
 
+/*
+ * Where a query's answer goes. Newest first is record order, and that is
+ * time order for everything but what a retirement carried: it is written
+ * again at the top with its old time. On a small store whose group posts
+ * are mail, every retirement carries a segment's worth, and the newest
+ * hundred indices were all old posts -- the room's history answered them
+ * and nothing said since (C3, 2026-12-11). So a carried record waits
+ * (index and time only, re-read when it goes) until the walk reaches
+ * something older than it. Every retirement carries a run of them (125 on
+ * that C3), so the list holds as many as the answer can: one pushed out of
+ * a full list is older than [limit] others and could never be in it. On the
+ * heap (PSRAM first), 8 bytes a row, only once something carried is met; with
+ * no room, a short list on the stack whose newest goes first when full.
+ */
+#define XI_DEFER_MIN 24
+typedef struct {
+    xprsidx_t *st;
+    const xprsidx_query_t *q;
+    xprsidx_emit_cb_t cb;
+    void *ctx;
+    uint32_t limit;
+    size_t emitted;
+    bool stopped;
+    xprsidx_rec_t *pub;
+    uint32_t n, cap;
+    uint32_t *idx, *ts;              /* heap: [cap] each, one allocation */
+    uint32_t sidx[XI_DEFER_MIN], sts[XI_DEFER_MIN];
+} xi_out_t;
+
+static bool xi_out_done(const xi_out_t *o)
+{
+    return o->stopped || o->emitted >= o->limit;
+}
+
+static void xi_out_send(xi_out_t *o)
+{
+    o->emitted++;
+    if (o->cb && !o->cb(o->pub, o->ctx)) o->stopped = true;
+}
+
+static uint32_t xi_out_pick(const xi_out_t *o, bool newest)
+{
+    uint32_t b = 0;
+    for (uint32_t i = 1; i < o->n; i++) {
+        bool better = newest
+            ? (o->ts[i] > o->ts[b] || (o->ts[i] == o->ts[b] && o->idx[i] > o->idx[b]))
+            : (o->ts[i] < o->ts[b] || (o->ts[i] == o->ts[b] && o->idx[i] < o->idx[b]));
+        if (better) b = i;
+    }
+    return b;
+}
+
+static void xi_out_drop(xi_out_t *o, uint32_t b)
+{
+    o->n--;
+    o->idx[b] = o->idx[o->n];
+    o->ts[b] = o->ts[o->n];
+}
+
+/* Let go of the waiting records newer than [above] (all of them if [all]),
+ * newest first. [scratch] is a record buffer the caller does not need. */
+static void xi_out_flush(xi_out_t *o, uint32_t above, bool all, xi_rec_t *scratch)
+{
+    while (o->n && !xi_out_done(o)) {
+        uint32_t b = xi_out_pick(o, true);
+        if (!all && o->ts[b] <= above) return;
+        uint32_t idx = o->idx[b];
+        xi_out_drop(o, b);
+        if (!xi_read_rec(o->st, idx, scratch)) continue;
+        xi_to_public(scratch, o->pub);
+        xi_out_send(o);
+    }
+}
+
+/* [r] matched the query: answer it, or hold it back if it was carried. */
+static void xi_out_put(xi_out_t *o, xi_rec_t *r)
+{
+    if (xi_out_done(o)) return;
+    if (o->q->newest_first && (r->flags & XI_F_CARRIED)) {
+        if (!o->cap) {
+            uint32_t want = o->limit < 1024u ? o->limit : 1024u;
+            uint32_t *m = want > XI_DEFER_MIN ? xi_u32_alloc(want * 2u) : NULL;
+            if (m) { o->idx = m; o->ts = m + want; o->cap = want; }
+            else   { o->idx = o->sidx; o->ts = o->sts; o->cap = XI_DEFER_MIN; }
+        }
+        if (o->n == o->cap) {
+            const bool whole = o->cap >= o->limit;
+            uint32_t b = xi_out_pick(o, !whole);
+            if (whole) {
+                /* [limit] newer ones wait: the oldest can never be answered. */
+                if (r->ts < o->ts[b] || (r->ts == o->ts[b] && r->index < o->idx[b])) return;
+                xi_out_drop(o, b);
+            } else if (r->ts >= o->ts[b]) {        /* short list: it is the newest */
+                xi_to_public(r, o->pub);
+                xi_out_send(o);
+                return;
+            } else {                               /* short list: its newest goes */
+                uint32_t idx = o->idx[b];
+                o->idx[b] = r->index;
+                o->ts[b] = r->ts;
+                if (xi_read_rec(o->st, idx, r)) {
+                    xi_to_public(r, o->pub);
+                    xi_out_send(o);
+                }
+                return;
+            }
+        }
+        o->idx[o->n] = r->index;
+        o->ts[o->n] = r->ts;
+        o->n++;
+        return;
+    }
+    uint32_t newest = 0;
+    for (uint32_t i = 0; i < o->n; i++) if (o->ts[i] > newest) newest = o->ts[i];
+    if (o->n && newest > r->ts) {
+        /* What waits and is newer goes first. r is the buffer the flush
+         * reads into (no second record on the HTTP task's stack), so this
+         * one is read again after. */
+        const uint32_t idx = r->index, ts = r->ts;
+        xi_out_flush(o, ts, false, r);
+        if (xi_out_done(o) || !xi_read_rec(o->st, idx, r)) return;
+    }
+    xi_to_public(r, o->pub);
+    xi_out_send(o);
+}
+
+static size_t xi_out_end(xi_out_t *o, xi_rec_t *scratch)
+{
+    xi_out_flush(o, 0, true, scratch);
+    if (o->idx && o->idx != o->sidx) free(o->idx);
+    return o->emitted;
+}
+
 static size_t xi_query_recent_typed(xprsidx_t *st, const xprsidx_query_t *q,
                                     xprsidx_emit_cb_t cb, void *ctx,
                                     uint32_t limit)
 {
     uint32_t idx[XI_TAIL_WINDOW];
-    size_t emitted = 0;
     uint32_t skip = 0;
-    bool stopped = false;
     xi_rec_t r;
     xprsidx_rec_t pub;
+    xi_out_t o = { .st = st, .q = q, .cb = cb, .ctx = ctx, .limit = limit, .pub = &pub };
 
     /* Walk the tail backwards a window at a time rather than taking one fixed
      * bite of it. Entries get skipped for ordinary reasons — the record is mail
@@ -3865,11 +3999,11 @@ static size_t xi_query_recent_typed(xprsidx_t *st, const xprsidx_query_t *q,
      * A single fixed window meant a handful of those hid every real answer
      * behind them, and asking for ONE recent warning returned none while asking
      * for three returned three. */
-    while (emitted < limit && !stopped && skip < XI_TAIL_MAX_SCAN) {
+    while (!xi_out_done(&o) && skip < XI_TAIL_MAX_SCAN) {
         uint32_t got = xi_type_tail(st, q->type, skip, XI_TAIL_WINDOW,
                                     idx, XI_TAIL_WINDOW);
         if (got == 0) break;                       /* reached the start */
-        for (uint32_t i = got; i > 0 && emitted < limit; i--) {
+        for (uint32_t i = got; i > 0 && !xi_out_done(&o); i--) {
             uint32_t n = idx[i - 1];
             /* A zero is ambiguous: it is either a pointer to record 0 or the
              * hole a half-synced file leaves behind, and nothing on disk tells
@@ -3880,14 +4014,12 @@ static size_t xi_query_recent_typed(xprsidx_t *st, const xprsidx_query_t *q,
             if (n >= st->next_index) continue;     /* never written: torn tail */
             if (!xi_read_rec(st, n, &r)) continue;
             if (!xi_matches(&r, q)) continue;
-            xi_to_public(&r, &pub);
-            emitted++;
-            if (cb && !cb(&pub, ctx)) { stopped = true; break; }
+            xi_out_put(&o, &r);
         }
         skip += got;
         if (got < XI_TAIL_WINDOW) break;           /* that was the whole file */
     }
-    return emitted;
+    return xi_out_end(&o, &r);
 }
 
 /*
@@ -3916,12 +4048,12 @@ static size_t xi_query_recent_types(xprsidx_t *st, const xprsidx_query_t *q,
             c[nc].done = false;
             nc++;
         }
-    size_t emitted = 0;
     uint32_t scanned = 0, last = UINT32_MAX;
     bool zero_seen = false;
     xi_rec_t r;
     xprsidx_rec_t pub;
-    while (emitted < limit && scanned < XI_TAIL_MAX_SCAN) {
+    xi_out_t o = { .st = st, .q = q, .cb = cb, .ctx = ctx, .limit = limit, .pub = &pub };
+    while (!xi_out_done(&o) && scanned < XI_TAIL_MAX_SCAN) {
         int best = -1;
         for (int i = 0; i < nc; i++) {
             if (c[i].pos == 0 && !c[i].done) {
@@ -3946,20 +4078,16 @@ static size_t xi_query_recent_types(xprsidx_t *st, const xprsidx_query_t *q,
         last = n;
         if (!xi_read_rec(st, n, &r)) continue;
         if (!xi_matches(&r, q)) continue;
-        xi_to_public(&r, &pub);
-        emitted++;
-        if (cb && !cb(&pub, ctx)) return emitted;
+        xi_out_put(&o, &r);
     }
     /* Record 0 is never in a tail (xi_type_append), and newest first it
      * comes last: asked after the tails ran out. */
-    if (emitted < limit && scanned < XI_TAIL_MAX_SCAN && !zero_seen &&
+    if (!xi_out_done(&o) && scanned < XI_TAIL_MAX_SCAN && !zero_seen &&
         st->oldest_first == 0 && st->next_index > 0 &&
         xi_read_rec(st, 0, &r) && xi_matches(&r, q)) {
-        xi_to_public(&r, &pub);
-        emitted++;
-        if (cb) cb(&pub, ctx);
+        xi_out_put(&o, &r);
     }
-    return emitted;
+    return xi_out_end(&o, &r);
 }
 
 /*
@@ -3971,11 +4099,11 @@ static size_t xi_query_range(xprsidx_t *st, const xprsidx_query_t *q,
                              xprsidx_emit_cb_t cb, void *ctx, uint32_t limit)
 {
     uint32_t nseg = st->next_index ? xi_seg_no(st, st->next_index - 1) + 1 : 0;
-    size_t emitted = 0;
     xi_rec_t r;
     xprsidx_rec_t pub;
+    xi_out_t o = { .st = st, .q = q, .cb = cb, .ctx = ctx, .limit = limit, .pub = &pub };
 
-    for (uint32_t s = 0; s < nseg && emitted < limit; s++) {
+    for (uint32_t s = 0; s < nseg && !xi_out_done(&o); s++) {
         uint32_t sn = q->newest_first ? (nseg - 1 - s) : s;
         xi_zone_t z;
         if (xi_zone_read(st, sn, &z) && z.first_index == sn * st->recs) {
@@ -3995,16 +4123,14 @@ static size_t xi_query_range(xprsidx_t *st, const xprsidx_query_t *q,
         uint32_t first = sn * st->recs;
         uint32_t last  = first + st->recs - 1;
         if (last >= st->next_index) last = st->next_index ? st->next_index - 1 : 0;
-        for (uint32_t k = 0; k <= last - first && emitted < limit; k++) {
+        for (uint32_t k = 0; k <= last - first && !xi_out_done(&o); k++) {
             uint32_t i = q->newest_first ? (last - k) : (first + k);
             if (!xi_read_rec(st, i, &r)) continue;
             if (!xi_matches(&r, q)) continue;
-            xi_to_public(&r, &pub);
-            emitted++;
-            if (cb && !cb(&pub, ctx)) return emitted;
+            xi_out_put(&o, &r);
         }
     }
-    return emitted;
+    return xi_out_end(&o, &r);
 }
 
 /* Everything a reader looks at, on the card. The write path keeps the zone
