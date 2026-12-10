@@ -627,3 +627,10 @@ reuse potential.
   image sent from the online device down a signed route; the relays only
   forward. `longestWire` refuses at the start a route whose `via:` would not
   fit 250 bytes -- reuse it for any long-running sender down a route.
+- `idx_lost_space(total, free, files)` (`xprs_app.c`): the one test for a
+  FAT volume full of clusters no file owns. The boot check, the ten-minute
+  check and the Devices wapp (`store_damaged`) apply it the same way; an
+  unreadable entry only lowers `files`, it never skips the judgement.
+- `heap_mark(stage)` (`xprs_app.c`): internal free, largest block and
+  minimum since boot at one named point. A new subsystem started at boot
+  gets a `heap_mark("after <it>")` line.
