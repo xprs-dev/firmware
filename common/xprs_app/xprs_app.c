@@ -448,8 +448,22 @@ static int log_fill(void)
     return w >= r ? w - r : LOGRING_N - r + w;
 }
 
-#define LOG_ROTATE_BYTES (64 * 1024)
+#define LOG_ROTATE_BYTES       (64 * 1024)
+#define LOG_ROTATE_BYTES_SMALL (16 * 1024)
 static FILE *s_logfile;
+static long  s_log_cap;       /* decided once, from the volume's size */
+
+/* Where the log rotates. Two files of 64 KB were 128 KB of the C3's 800 KB
+ * volume, a sixth of it outside the archive's budget (2026-12-10); a volume
+ * under 2 MB keeps two of 16 KB, a few hours of a busy station. */
+static long log_cap(void)
+{
+    if (s_log_cap) return s_log_cap;
+    uint64_t total = 0, freeb = 0;
+    s_log_cap = esp_vfs_fat_info("/idx", &total, &freeb) == ESP_OK && total &&
+                total < 2u * 1024u * 1024u ? LOG_ROTATE_BYTES_SMALL : LOG_ROTATE_BYTES;
+    return s_log_cap;
+}
 static long  s_logfile_len;
 
 /* idx_task only. Append what the ring holds, rotate at the cap.
@@ -503,7 +517,7 @@ static void log_drain(bool sync)
     if (s_logfile) {
         fflush(s_logfile);
         if (sync) fsync(fileno(s_logfile));
-        if (s_logfile_len >= LOG_ROTATE_BYTES) {
+        if (s_logfile_len >= log_cap()) {
             fclose(s_logfile);
             s_logfile = NULL;
             remove("/idx/log/prev.txt");
@@ -5524,6 +5538,8 @@ static uint64_t on_idx(uint64_t b) { return (b + 4095u) & ~(uint64_t)4095u; }
 /* Space under [path], files and subdirectories, by walking it (FAT keeps
  * no totals), in clusters. [depth] bounds the walk; a C3's /idx is two
  * levels deep. */
+static uint64_t s_walk_cap;   /* the volume's size while storage_report walks */
+
 static uint64_t du(const char *path, int depth)
 {
     DIR *d = opendir(path);
@@ -5538,6 +5554,7 @@ static uint64_t du(const char *path, int depth)
         struct stat st;
         if (stat(p, &st) != 0) { s_walk_short = true; continue; }
         if (S_ISDIR(st.st_mode)) { if (depth > 0) sum += 4096u + du(p, depth - 1);  /* a directory is a cluster too */ }
+        else if (s_walk_cap && (uint64_t)st.st_size > s_walk_cap) s_walk_short = true;  /* an 0xFF entry: 4 GB */
         else sum += on_idx((uint64_t)st.st_size);
     }
     closedir(d);
@@ -5557,6 +5574,7 @@ static void storage_report(void)
     DIR *d = opendir("/idx");
     if (!d) return;
     s_walk_short = false;
+    s_walk_cap = total;
     struct dirent *e;
     char p[160];
     uint64_t files = 4096;   /* the root directory */
@@ -5566,6 +5584,7 @@ static void storage_report(void)
         if (k < 0 || k >= (int)sizeof p) { s_walk_short = true; continue; }
         struct stat st;
         if (stat(p, &st) != 0) { s_walk_short = true; continue; }
+        if (!S_ISDIR(st.st_mode) && (uint64_t)st.st_size > total) { s_walk_short = true; continue; }
         uint64_t b = S_ISDIR(st.st_mode) ? 4096u + du(p, 3) : on_idx((uint64_t)st.st_size);
         files += b;
         if (n < (int)sizeof line - 24)
@@ -5580,9 +5599,10 @@ static void storage_report(void)
      * until the next reset. Twice running, ten minutes apart, so a file
      * being written (clusters taken, size not yet on disk) is not it. */
     static int lost_seen;
-    if (s_walk_short) {
-        lost_seen = 0;      /* a count that is only a floor judges nothing */
-    } else if (s_idx_own_flash && idx_lost_space(total, freeb, files)) {
+    s_walk_cap = 0;
+    /* A short walk is judged too (idx_volume_damaged says why); twice, ten
+     * minutes apart, is what keeps a file being written from looking lost. */
+    if (s_idx_own_flash && idx_lost_space(total, freeb, files)) {
         ESP_LOGE(TAG, "storage: %lluK used, files hold %lluK -- the FAT has "
                       "lost the rest%s",
                  (unsigned long long)((total - freeb) / 1024),
@@ -8994,14 +9014,16 @@ static bool idx_volume_damaged(void)
     s_walk_short = false;
     uint64_t files = idx_bytes_in_files("/idx", total, 0);
     uint64_t used = total - freeb;
-    if (s_walk_short) {
-        ESP_LOGE(TAG, "storage: %llu KB of %llu used, files hold at least %llu KB, "
-                      "but a directory or file could not be read -- not judged, "
-                      "not formatted",
-                 (unsigned long long)(used / 1024u), (unsigned long long)(total / 1024u),
-                 (unsigned long long)(files / 1024u));
-        return false;
-    }
+    /* A directory or file that could not be read does not stop the
+     * judgement any more. This is the board's own flash, never a card, and
+     * an unreadable entry on it IS the damage: the T-Deck's /idx/xprs had
+     * its first sector at 0xFF again (2026-12-10), the walk came back short
+     * at every boot and every ten minutes, and the volume stayed full of
+     * lost clusters until its partition was erased by hand. What could not
+     * be read only makes the files' total smaller, so the test below still
+     * asks for a quarter of the volume unaccounted for. */
+    if (s_walk_short)
+        ESP_LOGE(TAG, "storage: a directory or file under /idx could not be read");
     bool damaged = idx_lost_space(total, freeb, files);
     /* Said every boot: one boot of a C3 (2026-11-14) let a volume through
      * that its next boot formatted, and that boot's numbers were nowhere. */
