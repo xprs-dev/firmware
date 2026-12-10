@@ -8562,8 +8562,6 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
         s_gw_stat.busy++;
         /* One replay per asker at a time (the catch-up's may be running
          * there): asked again at a read a minute on. */
-        ESP_LOGI(TAG, "group %s: %s is busy (429), again in a minute",
-                 s_gw_ask.group, rfrom);
         gw_unasked(s_gw_ask.group);
         return true;
     }
@@ -8574,8 +8572,6 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
         snprintf(s_gw.until, sizeof s_gw.until, "%s", until);
         s_gw.not_before_s = (uint32_t)(esp_timer_get_time() / 1000000) + GW_PAGE_GAP_S;
         s_gw.pending = true;
-        ESP_LOGI(TAG, "group %s: %s has more, continuing until %s",
-                 s_gw.group, rfrom, until);
     } else {
         /* Stopped at the page limit with more held: the next round goes
          * on from here, not from the newest again. Any other end: done. */
@@ -8586,8 +8582,6 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
                 snprintf(s_gw_seen[i].until, sizeof s_gw_seen[0].until, "%s",
                          more ? until : "");
         s_gw_stat.done++;
-        ESP_LOGI(TAG, "group %s: %s answered %d after %u page(s)",
-                 s_gw_ask.group, rfrom, c, (unsigned)s_gw_ask.pages);
     }
     return true;
 }
@@ -8684,7 +8678,6 @@ static void gw_pump(void)
         snprintf(cand[n++], XPRS_CALL_LEN, "%s", t);
     }
     if (!n) {
-        ESP_LOGI(TAG, "group %s read here: nobody to ask for it yet", group);
         gw_unasked(group);
         return;
     }
@@ -8724,12 +8717,10 @@ static void gw_pump(void)
             s_gw_stat.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
             snprintf(s_gw_stat.group, sizeof s_gw_stat.group, "%s", group);
             snprintf(s_gw_stat.to, sizeof s_gw_stat.to, "%s", to);
-            ESP_LOGI(TAG, "group %s read here: asked %s for it on %s%s%s", group,
-                     to, lane, until[0] ? " until " : "", until);
+            ESP_LOGI(TAG, "group %s: asked %s on %s", group, to, lane);
             return;
         }
     }
-    ESP_LOGI(TAG, "group %s read here: no way to reach who holds it", group);
     gw_unasked(group);
 }
 
