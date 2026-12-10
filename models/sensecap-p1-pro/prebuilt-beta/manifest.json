@@ -1,6 +1,6 @@
 {
   "name": "XPRS SenseCAP Solar Node P1-Pro",
-  "version": "0.7.9",
+  "version": "0.7.10",
   "family": "nrf52",
   "app_base": 159744,
   "builds": [
