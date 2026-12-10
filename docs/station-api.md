@@ -64,6 +64,7 @@ zd:cmd=znet,cmd=zstore,cmd=zrestart,store=limit,store=clear,api=1
 |---|---|
 | `cmd=<word>` | a command of this API it answers |
 | `store=limit` / `store=clear` | `cmd:zstore` may set the limit / clear other people's messages here |
+| `store=repair` | `cmd:zstore` may repair the station's own flash here (a board) |
 | `api=<n>` | the version of this document it follows (1) |
 
 A client asks once per station and shows only the buttons that will work.
@@ -114,6 +115,15 @@ keeps for the network, answers `202` at once and the items above when done.
 **Never deleted**, by a clear or by a lower limit: its owners' own messages,
 what they follow, identities, and mail held for somebody away: a message
 left with a station must get through.
+
+Asked with `zd:repair=1` (a board that says `store=repair`), it answers
+`202 m:restarting to repair its storage`, restarts four seconds later and
+formats its flash, keeping the mail it holds for people who are away; the
+rest of its archive and its log go. It is what the board does by itself at
+start when its volume is full of space no file owns (a restart between
+the erase and the write of a sector); the owner asks for it when a page
+shows the volume nearly full while its items account for little of it.
+Without the word in `zcaps` it is refused with `code:400`.
 
 A station that needs time to count (a board reads its flash) answers `202`
 first and the items when it has them.

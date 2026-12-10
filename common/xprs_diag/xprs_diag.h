@@ -93,7 +93,7 @@ typedef struct {
     int  (*zstore)(const char *zd, int step, xz_t *z, char *m, int mcap);
     /** Whether zstore takes `zd:limit=` / `zd:clear=others` here (what
      *  zcaps says as store=limit / store=clear). */
-    bool zstore_limit, zstore_clear;
+    bool zstore_limit, zstore_clear, zstore_repair;
     /**
      * cmd:zbearers. [zd] is the command's zd: ("" for a plain ask), [bearer]
      * the one the ask arrived on. Switches what zd: names, then fills [z]

@@ -1087,6 +1087,7 @@ static void zcaps_items(xz_t *z)
     if (s_cfg.restart) xz_put(z, "cmd", "zrestart");
     if (s_cfg.zstore && s_cfg.zstore_limit) xz_put(z, "store", "limit");
     if (s_cfg.zstore && s_cfg.zstore_clear) xz_put(z, "store", "clear");
+    if (s_cfg.zstore && s_cfg.zstore_repair) xz_put(z, "store", "repair");
     xz_putn(z, "api", 1);
 }
 
@@ -1292,7 +1293,7 @@ static void answer_zapi(const xprs_t *p, int c, const char *from,
         }
         char zd[96] = "";
         xprs_get_str(p, "zd", zd, sizeof zd);
-        static const char *const known[] = { "limit", "clear", NULL };
+        static const char *const known[] = { "limit", "clear", "repair", NULL };
         char bad[24], v[16];
         const char *why = NULL;
         char m[48];
@@ -1301,6 +1302,9 @@ static void answer_zapi(const xprs_t *p, int c, const char *from,
             why = m;
         } else if (xz_get(zd, "clear", v, sizeof v) && strcmp(v, "others") != 0) {
             why = "clear=others is the only clear";
+        } else if (xz_get(zd, "repair", v, sizeof v) &&
+                   (strcmp(v, "1") != 0 || !s_cfg.zstore_repair)) {
+            why = s_cfg.zstore_repair ? "repair=1" : "no repair here";
         }
         if (why) {
             air_result(from, bearer, id, 400, NULL, why);

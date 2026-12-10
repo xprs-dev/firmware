@@ -606,6 +606,9 @@ static volatile bool s_wipe_req;   /* Settings asked for the archive to go */
 #define IDX_LOST_MAGIC 0x1D71057Fu
 static RTC_NOINIT_ATTR uint32_t s_idx_lost_mark;
 static volatile bool s_idx_lost_req;
+/* An owner's cmd:zstore zd:repair=1: when to restart and format, after the
+ * 202 has had four seconds to leave (idx_task). */
+static uint32_t s_idx_repair_at_ms;
 
 /* Set when a walk could not read a directory or a file it listed: its sum
  * is then a floor, not a count, and must never decide a format. On the
@@ -8788,6 +8791,21 @@ static int zapi_store(const char *zd, int step, xz_t *z, char *m, int mcap)
         bool want_clear = xz_get(zd, "clear", c, sizeof c);   /* "others": xprs_diag checked */
         clearing = false;
         limit_bytes = 0;
+        if (xz_get(zd, "repair", c, sizeof c)) {             /* "1": xprs_diag checked */
+            /* The boot's own repair (idx_rescue_and_format): the mail held
+             * here is kept, the rest of the archive and the log go. For an
+             * owner whose station says its volume is damaged
+             * (docs/station-api.md 4) when the station's checks did not. */
+            if (!s_idx_own_flash) {
+                snprintf(m, mcap, "only its own flash is repaired");
+                return 501;
+            }
+            s_idx_repair_at_ms = now_ms() + 4000u;
+            if (!s_idx_repair_at_ms) s_idx_repair_at_ms = 1;
+            snprintf(m, mcap, "restarting to repair its storage");
+            ESP_LOGW(TAG, "cmd:zstore: repair asked; restarting to format /idx");
+            return 202;
+        }
         if ((want_limit || want_clear) && !st) {
             snprintf(m, mcap, "the archiver is off here");
             return 501;
@@ -11265,6 +11283,10 @@ named_done:
          * remove its files, reopen empty -- all here, the one task allowed
          * near the storage. The chats this station hosts are gone; the log
          * and the statistics stay. */
+        if (s_idx_repair_at_ms && (int32_t)(now_ms() - s_idx_repair_at_ms) >= 0) {
+            s_idx_repair_at_ms = 0;
+            s_idx_lost_req = true;
+        }
         if (s_idx_lost_req) {
             s_idx_lost_req = false;
             if (s_index) {
@@ -12952,6 +12974,7 @@ void xapp_run(const xapp_board_t *board)
         dc.zstore = zapi_store;
         dc.zstore_limit = true;
         dc.zstore_clear = true;
+        dc.zstore_repair = s_idx_own_flash;
         dc.zbearers = zapi_bearers;
         dc.restart = zapi_restart;
         dc.zchan = zapi_chan;
