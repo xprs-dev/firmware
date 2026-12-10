@@ -42,7 +42,17 @@
 #include "xprs.h"
 #include "xprsnow.h"
 #include "xprslan.h"
+/* ESP-NOW is on unless the operator turns it off -- except on a C3 without
+ * PSRAM, where it costs ~13 KB of a heap that is ~28 KB without it: measured
+ * on X3SQS6 (2026-12-10) at 15 KB free after boot and 1.8 KB at the bottom
+ * within three minutes. The owner's call: off there by default; BLE, the
+ * LAN, the hotspot and Reticulum stay. `cfg set espnow_on 1` still turns
+ * it on. */
+#if CONFIG_IDF_TARGET_ESP32C3 && !CONFIG_SPIRAM
+#define XPRS_ESPNOW_DEFAULT_ON false
+#else
 #define XPRS_ESPNOW_DEFAULT_ON true
+#endif
 /* And the screen's: a board with a panel but no PSRAM cannot pay ~20 KB of
  * heap for it while the XPRS-WiFi radio runs; the owner can still turn it
  * on (cfg set screen_on yes) and give something else up. */

@@ -72,6 +72,9 @@ board keeps storage (`xst_stats_load/save`); only one task writes it.
 feature toggles `wifi_on`, `espnow_on`, `digi_on`, `bridge_on`, `igate_on`,
 `index_on`, `ap_on`. A board without the config share keeps the same keys
 in NVS.
+`espnow_on` is on by default except on a C3 without PSRAM, where ESP-NOW
+costs about 13 KB of a 28 KB heap (2026-12-10): there it is off until the
+owner turns it on.
 
 ## 6. Updating and diagnosing without a cable
 
