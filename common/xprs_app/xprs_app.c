@@ -8503,6 +8503,8 @@ static struct {
     uint32_t again_s;          /* not asked again before this (uptime) */
     char until[24];            /* the pages stopped here: go on from it */
     char busy[XPRS_CALL_LEN];  /* the holder that last said 429 */
+    uint32_t since;            /* this sweep's floor (epoch); 0 = none yet */
+    bool full;                 /* a sweep reached its floor: only newer next */
     uint8_t turn;
 } s_gw_seen[GW_SEEN];
 
@@ -8544,6 +8546,8 @@ static void api_group_read(const char *group)
         s_gw_seen[slot].turn = 0;
         s_gw_seen[slot].until[0] = 0;
         s_gw_seen[slot].busy[0] = 0;
+        s_gw_seen[slot].since = 0;
+        s_gw_seen[slot].full = false;
     }
     s_gw_seen[slot].at_s = now_s;
     s_gw_seen[slot].again_s = now_s + GW_AGAIN_S;
@@ -8601,9 +8605,14 @@ static bool gw_result(const xprs_t *sp, const char *rfrom)
         const bool more = c == 206 &&
                           xprs_get_str(sp, "until", until, sizeof until);
         for (int i = 0; i < GW_SEEN; i++)
-            if (strcmp(s_gw_seen[i].group, s_gw_ask.group) == 0)
+            if (strcmp(s_gw_seen[i].group, s_gw_ask.group) == 0) {
                 snprintf(s_gw_seen[i].until, sizeof s_gw_seen[0].until, "%s",
                          more ? until : "");
+                if (!more) {                /* the sweep reached its floor */
+                    s_gw_seen[i].full = true;
+                    s_gw_seen[i].since = 0;
+                }
+            }
         s_gw_stat.done++;
     }
     return true;
@@ -8650,6 +8659,13 @@ static void gw_unasked(const char *group)
     for (int i = 0; i < GW_SEEN; i++)
         if (strcmp(s_gw_seen[i].group, group) == 0)
             s_gw_seen[i].again_s = now_s + 60;
+}
+
+/* The newest record's ts: (epoch), for the sweep's floor. */
+static bool gw_newest_cb(const xprsidx_rec_t *rec, void *ctx)
+{
+    *(uint32_t *)ctx = rec->ts;
+    return false;
 }
 
 static void gw_pump(void)
@@ -8715,9 +8731,35 @@ static void gw_pump(void)
             break;
         }
 
+    /* The sweep's floor, the same for every page of it: the whole window
+     * the first time, then only what is newer than the newest message held
+     * (a minute of slack for clocks). Asking the window again replays
+     * what is held, and the index knows a repeat only while its id is in
+     * the recent ring: a T-Deck kept LISBOA's messages up to five times. */
+    int sl = -1;
+    for (int i = 0; i < GW_SEEN; i++)
+        if (strcmp(s_gw_seen[i].group, group) == 0) sl = i;
+    uint32_t floor_s = now - GW_WINDOW_SEC;
+    if (sl >= 0 && s_gw_seen[sl].since && until[0]) {
+        floor_s = s_gw_seen[sl].since;
+    } else if (sl >= 0 && s_gw_seen[sl].full && s_index) {
+        uint32_t held = 0;
+        xprsidx_query_t nq = {
+            .type = -1,
+            .types = xprsidx_type_mask("message"),
+            .only = group,
+            .limit = 1,
+            .newest_first = true,
+            .trusted = true,
+        };
+        xprsindex_query(s_index, &nq, gw_newest_cb, &held);
+        if (held > 60 && held - 60 > floor_s) floor_s = held - 60;
+    }
+    if (sl >= 0) s_gw_seen[sl].since = floor_s;
+
     char since[24], ts[24];
     struct tm tmv;
-    time_t t0 = (time_t)(now - GW_WINDOW_SEC);
+    time_t t0 = (time_t)floor_s;
     gmtime_r(&t0, &tmv);
     strftime(since, sizeof since, "%Y-%m-%d_%H:%M:%S", &tmv);
     time_t t1 = (time_t)now;
