@@ -2883,10 +2883,14 @@ static void xi_kc_load(xprsidx_t *st)
     unsigned long upto = 0, oldest = 0;
     unsigned long n[4] = {0};
     unsigned long long b[4] = {0};
-    int got = fscanf(f, "XKC1 %lu %lu %lu %llu %lu %llu %lu %llu", &upto, &oldest,
-                     &n[XI_K_MINE], &b[XI_K_MINE], &n[XI_K_MAIL], &b[XI_K_MAIL],
-                     &n[XI_K_OTHERS], &b[XI_K_OTHERS]);
+    /* A line, then sscanf: fscanf alone links newlib's file scanner, 9 KB
+     * of a slot that had none to spare (e-paper, 2026-12-11). */
+    char line[160];
+    bool have = fgets(line, sizeof line, f) != NULL;
     fclose(f);
+    int got = have ? sscanf(line, "XKC1 %lu %lu %lu %llu %lu %llu %lu %llu", &upto, &oldest,
+                            &n[XI_K_MINE], &b[XI_K_MINE], &n[XI_K_MAIL], &b[XI_K_MAIL],
+                            &n[XI_K_OTHERS], &b[XI_K_OTHERS]) : 0;
     if (got != 8 || oldest != st->oldest_first || upto > st->next_index ||
         upto < st->oldest_first) return;
     for (int k = 1; k < 4; k++) { st->kc_n[k] = (uint32_t)n[k]; st->kc_b[k] = b[k]; }

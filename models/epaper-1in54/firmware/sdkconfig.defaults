@@ -205,3 +205,8 @@ CONFIG_MBEDTLS_PEM_WRITE_C=n
 CONFIG_MBEDTLS_X509_CSR_PARSE_C=n
 CONFIG_MBEDTLS_SERVER_SSL_SESSION_TICKETS=n
 CONFIG_LITTLEFS_ASSERTS=n
+# Room in a full slot (2026-12-11, 100.0% after the id set): stations join
+# a network with a passphrase or offer their own hotspot, never 802.1X, so
+# the supplicant's enterprise half and its TLS client go.
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_MBEDTLS_TLS_CLIENT=n
