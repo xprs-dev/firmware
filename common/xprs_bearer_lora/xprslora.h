@@ -516,9 +516,6 @@ typedef struct {
      * acc: in metres); false when it shares none. Aired on Meshtastic from
      * the station's node (XPRS.md 9.11.5). Optional. */
     bool (*self_pos)(char *pos, int cap, uint32_t *acc_m);
-    /* True when the station has an internet path of its own: it then airs
-     * no MQTT copy (mt_mesh_mqtt_offer). Optional. */
-    bool (*uplink)(void);
 } xprslora_mt_hooks_t;
 
 /**
@@ -536,11 +533,6 @@ esp_err_t xprslora_mt_start(const xprslora_mt_hooks_t *hooks,
  *  position is taken only from those). Cheap: a parse and maybe a
  *  queued frame. */
 void xprslora_mt_offer(const char *wire, int len, int origin);
-
-/* Our own packet, or one a person handed over, held for the internet: one
- * copy for Meshtastic's MQTT gateways when the station has no internet of
- * its own (mt_mesh_mqtt_offer, app docs/plan-mqtt.md). */
-void xprslora_mt_mqtt_offer(const char *wire, int len);
 
 /** The bridge's counters; false when it is not running. */
 bool xprslora_mt_stats(mt_mesh_stats_t *out);

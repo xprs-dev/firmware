@@ -181,9 +181,6 @@ static cfg_entry_t s_cfg[] = {
     { "mt_bridge",    NULL, 0, false },
     { "mt_bcast_hr",  NULL, 0, false },
     { "mt_ni_min",    NULL, 0, false },
-    /* One copy for Meshtastic's MQTT gateways when there is no internet
-     * here (app docs/plan-mqtt.md). */
-    { "mt_mqtt",      NULL, 0, false },
     /* The same four for MeshCore, read when `lora_mode` is `meshcore`.
      * Separate keys because the two bridges are separate: a station may
      * repeat on one network and only bridge on the other. */
@@ -644,7 +641,6 @@ static const struct { const char *sec, *ini, *key; } s_ini_map[] = {
     { "meshtastic", "bridge", "mt_bridge" },
     { "meshtastic", "broadcasts_per_hour", "mt_bcast_hr" },
     { "meshtastic", "nodeinfo_min", "mt_ni_min" },
-    { "meshtastic", "mqtt", "mt_mqtt" },
     { "meshcore", "repeat", "mc_repeat" },
     { "meshcore", "bridge", "mc_bridge" },
     { "meshcore", "broadcasts_per_hour", "mc_bcast_hr" },

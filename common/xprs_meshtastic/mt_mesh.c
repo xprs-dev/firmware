@@ -1578,68 +1578,6 @@ static void pos_look(mt_mesh_t *m, uint32_t now)
     }
 }
 
-bool mt_mesh_mqtt_offer(mt_mesh_t *m, const char *wire, int len,
-                        bool first_hand)
-{
-    if (!m || !m->cfg.mqtt || !wire || len <= 0 || len > XPRS_MAX_WIRE)
-        return false;
-    xprs_t *p = &m->xp;
-    if (!xprs_parse(wire, len, p)) return false;
-    const char *f;
-    int fn, vn;
-    if (!get(p, "f", &f, &fn)) return false;
-    uint32_t mtnode;
-    /* What came from the mesh never goes back to it. */
-    if (mt_node_of_mtcall(f, fn, &mtnode) || xprs_get(p, "zmid", &vn) ||
-        (first_hand && xprs_via_count(p) > 0)) {
-        m->st.mqtt_skipped++;
-        return false;
-    }
-    char type[16];
-    xprs_type(p, type, sizeof type);
-    static const char *const wanted[] = {
-        "message", "receipt", "reaction", "command", "result",
-    };
-    bool want = false;
-    for (size_t i = 0; i < sizeof wanted / sizeof wanted[0]; i++)
-        if (strcmp(type, wanted[i]) == 0) want = true;
-    /* Only what may cross the internet: the Local and Regional rooms never
-     * do (XPRS.md 9.11), whichever way they would go. */
-    if (!want || !xprs_reach_admits(xprs_scope_reach(p), XPRS_REACH_GLOBAL) ||
-        len > MT_MQTT_ONE_FRAME ||
-        (m->ops.uplink && m->ops.uplink(m->ops.ctx))) {
-        m->st.mqtt_skipped++;
-        return false;
-    }
-    uint32_t now = m->ops.now_ms();
-    if (!m->mqtt_hour_ms || since(now, m->mqtt_hour_ms) >= 3600000) {
-        m->mqtt_hour_ms = now ? now : 1;
-        m->mqtt_count = 0;
-    }
-    if (m->mqtt_count >= MT_MQTT_PER_HOUR) {
-        if (m->st.mqtt_capped++ % 10 == 0)
-            mlog(m, "mt: MQTT copy refused, %d this hour already (%lu so far)",
-                 MT_MQTT_PER_HOUR, (unsigned long)m->st.mqtt_capped);
-        return false;
-    }
-    mt_hdr_t h;
-    int n = mt_xprs_mqtt_frame(wire, len, m->self, m->lf_hash, m->frame, &h);
-    if (!n) {
-        m->st.mqtt_skipped++;
-        return false;
-    }
-    /* Once per packet, however often it is offered (a courier's repeats). */
-    if (seen_has(m, h.from, h.id, now)) return false;
-    seen_add(m, h.from, h.id, now);
-    if (!q_push(m, m->frame, n, MT_PRIO_OWN, own_delay(m), h.from, h.id))
-        return false;
-    m->mqtt_count++;
-    m->st.mqtt_out++;
-    mlog(m, "mt: MQTT copy of a %s from %.*s to the inbox (%u this hour)",
-         type, fn, f, (unsigned)m->mqtt_count);
-    return true;
-}
-
 void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin)
 {
     if (!m || !wire || len <= 0 || len > XPRS_MAX_WIRE) return;

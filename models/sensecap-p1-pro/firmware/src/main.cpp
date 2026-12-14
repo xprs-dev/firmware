@@ -501,12 +501,6 @@ static void on_ble(const char *wire, int len, uint64_t peer, int rssi)
     if (s_mt ? nhr_to_lora(wire, len) : lr_worth(wire, len, true))
         xb_offer(&s_lora, wire, len);
     if (s_mesh_on) mt_mesh_on_xprs(&s_mesh, wire, len, MT_XPRS_HEARD);
-    /* A phone next to us, speaking for itself (no via:, nobody carried it):
-     * that is a person handing us a packet. With no internet here it gets
-     * one copy for Meshtastic's MQTT gateways; mt_mesh decides what may go
-     * (the internet's rooms only, a type somebody waits for, the hour's
-     * budget) and airs each packet once however often the phone repeats it. */
-    if (s_mesh_on) mt_mesh_mqtt_offer(&s_mesh, wire, len, true);
 }
 
 /* ── Meshtastic: the repeater and the bridge (common/xprs_meshtastic) ───
@@ -703,11 +697,6 @@ static void mesh_begin(void)
         .bridge = cfg_bool("mt_bridge", true),
         .bcast_per_hour = 12,
         .nodeinfo_min = 180,
-        .pos_min = 0,           /* GCC 7's C++ wants every field in order */
-        /* No WiFi here, so never an uplink of our own: a phone's packet
-         * for the internet gets one copy for Meshtastic's MQTT gateways
-         * (app docs/plan-mqtt.md). */
-        .mqtt = cfg_bool("mt_mqtt", true),
     };
     const char *v;
     if ((v = xcfg_get("mt_bcast_hr", NULL)) && v[0]) cfg.bcast_per_hour = (uint16_t)strtoul(v, NULL, 10);
@@ -721,7 +710,6 @@ static void mesh_begin(void)
         .keys_load = mt_keys_load, .keys_save = mt_keys_save,
         .vnodes_load = mt_vnodes_load, .vnodes_save = mt_vnodes_save,
         .self_pos = NULL,       /* GCC 7's C++ wants every field in order */
-        .uplink = NULL,         /* no WiFi: never an uplink of our own */
         .ctx = NULL,
     };
     mt_mesh_init(&s_mesh, &ops, &cfg, nst_call(), xcfg_get("name", ""));
@@ -1133,16 +1121,14 @@ static void console(int c)
             const mt_mesh_stats_t *m = &s_mesh.st;
             Serial.printf("meshtastic: node !%08lx frames=%lu decoded=%lu dupes=%lu relayed=%lu "
                           "cancelled=%lu text in=%lu out=%lu nodeinfo=%lu pki in=%lu fail=%lu "
-                          "no_clock=%lu dropped=%lu mqtt out=%lu capped=%lu skipped=%lu\n",
+                          "no_clock=%lu dropped=%lu\n",
                           (unsigned long)s_self_node, (unsigned long)m->rx_frames,
                           (unsigned long)m->rx_decoded, (unsigned long)m->rx_dupes,
                           (unsigned long)m->relayed, (unsigned long)m->relay_cancelled,
                           (unsigned long)m->text_in, (unsigned long)m->text_out,
                           (unsigned long)m->nodeinfo_out, (unsigned long)m->pki_in,
                           (unsigned long)m->pki_fail, (unsigned long)m->no_clock,
-                          (unsigned long)m->dropped,
-                          (unsigned long)m->mqtt_out, (unsigned long)m->mqtt_capped,
-                          (unsigned long)m->mqtt_skipped);
+                          (unsigned long)m->dropped);
         }
         {
             /* What the station costs, measured rather than guessed: the heap

@@ -210,10 +210,6 @@ void xprslora_mt_offer(const char *wire, int len, int origin)
 {
 }
 
-void xprslora_mt_mqtt_offer(const char *wire, int len)
-{
-}
-
 bool xprslora_mt_stats(mt_mesh_stats_t *out)
 {
     return false;
