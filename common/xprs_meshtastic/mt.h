@@ -370,6 +370,36 @@ int mt_xprs_wrap(const char *wire, int len, uint32_t self_node,
 bool mt_xprs_hdr_of(const char *wire, int len, uint32_t self_node,
                     mt_hdr_t *out);
 
+/* ── XPRS through Meshtastic's MQTT gateways (app docs/plan-mqtt.md) ────
+ *
+ * A stock gateway uploads only what it can decode on a channel it has, so
+ * the one frame every default gateway uploads and the public broker passes
+ * on is a TEXT message on LongFast under the default key. To keep it off
+ * every screen it is addressed to the XPRS inbox, a node nobody owns; XPRS
+ * listeners on the broker take what is sent there.
+ *
+ *   to        = mt_inbox_node(): sha256("XPRS/mqtt/inbox"), as a call's node
+ *   from      = mt_node_of_call(f:), as on the XPRS channel
+ *   id        = bytes 4-7 of the packet's hash: NOT the XPRS frame's id,
+ *               which every stock node has already seen and would drop
+ *   hop_limit = MT_MQTT_HOPS, no ack wanted
+ *   Data      = portnum TEXT, the wire as the payload, bitfield OK-to-MQTT
+ *
+ * One frame only: the overhead on the text port is 2 (portnum) + 3 (payload
+ * tag, two-byte length) + 2 (bitfield), so 232 bytes of wire. */
+#define MT_MQTT_HOPS      2
+#define MT_MQTT_ONE_FRAME (MT_FRAME_MAX - MT_HDR_LEN - 7)
+
+uint32_t mt_inbox_node(void);
+
+/* Build the MQTT copy of [wire], encrypted under LongFast's default key
+ * ([lf_hash] is the channel's hash). Returns the frame's length, 0 when the
+ * wire does not parse, has no f: or is longer than MT_MQTT_ONE_FRAME.
+ * [hdr] (optional) receives the header, for the duplicate filter. */
+int mt_xprs_mqtt_frame(const char *wire, int len, uint32_t self_node,
+                       uint8_t lf_hash, uint8_t frame[MT_FRAME_MAX],
+                       mt_hdr_t *hdr);
+
 /* Reassembly of two-part wires. Small, fixed, and per radio. */
 #if defined(MT_SMALL) || (defined(ESP_PLATFORM) && !defined(CONFIG_SPIRAM))
 #define MT_XPRS_REASM_SLOTS 2

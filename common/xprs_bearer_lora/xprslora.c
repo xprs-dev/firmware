@@ -2358,6 +2358,12 @@ static bool mt_self_pos(void *ctx, char *pos, int cap, uint32_t *acc_m)
     return s_hooks.self_pos && s_hooks.self_pos(pos, cap, acc_m);
 }
 
+static bool mt_uplink(void *ctx)
+{
+    (void)ctx;
+    return s_hooks.uplink && s_hooks.uplink();
+}
+
 static void mt_log(void *ctx, const char *line)
 {
     (void)ctx;
@@ -2441,6 +2447,7 @@ esp_err_t xprslora_mt_start(const xprslora_mt_hooks_t *hooks,
         .log = mt_log, .keys_load = mt_keys_load, .keys_save = mt_keys_save,
         .vnodes_load = mt_vnodes_load, .vnodes_save = mt_vnodes_save,
         .self_pos = mt_self_pos,
+        .uplink = mt_uplink,
         .utc_now = mt_utc,
         .ctx = NULL,
     };
@@ -2463,6 +2470,14 @@ void xprslora_mt_offer(const char *wire, int len, int origin)
     if (!s_st || !s_st->mesh_on || !lr_serves(LR_NET_MT)) return;
     xSemaphoreTakeRecursive(s_mt_mutex, portMAX_DELAY);
     mt_mesh_on_xprs(&s_st->mesh, wire, len, origin);
+    xSemaphoreGiveRecursive(s_mt_mutex);
+}
+
+void xprslora_mt_mqtt_offer(const char *wire, int len)
+{
+    if (!s_st || !s_st->mesh_on || !lr_serves(LR_NET_MT)) return;
+    xSemaphoreTakeRecursive(s_mt_mutex, portMAX_DELAY);
+    mt_mesh_mqtt_offer(&s_st->mesh, wire, len, false);
     xSemaphoreGiveRecursive(s_mt_mutex);
 }
 

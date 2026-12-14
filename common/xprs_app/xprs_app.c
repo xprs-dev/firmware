@@ -841,6 +841,7 @@ static void lora_start_bridge(void)
         .nick_of = NULL,
         .tz_offset = mesh_tz,
         .self_pos = mesh_self_pos,
+        .uplink = xprsrns_is_up,
     };
     const char *v;
     xprslora_mode_t mode = xprslora_mode();
@@ -869,6 +870,7 @@ static void lora_start_bridge(void)
             .bridge = xcfg_get_bool("mt_bridge", true),
             .bcast_per_hour = 12,
             .nodeinfo_min = 180,
+            .mqtt = xcfg_get_bool("mt_mqtt", true),
         };
         if ((v = xcfg_get("mt_bcast_hr", NULL)) && v[0])
             mt.bcast_per_hour = (uint16_t)strtoul(v, NULL, 10);
@@ -12332,6 +12334,10 @@ static bool api_send_wire(const char *wire, int len, const char *bearer,
     if (WANT("lora")) {
         xprslora_mt_offer(wire, len, MT_XPRS_OWN);
         xprslora_mc_offer(wire, len, MC_XPRS_OWN);
+        /* And, with no internet of our own, one copy for Meshtastic's MQTT
+         * gateways (app docs/plan-mqtt.md). The author's bytes: a gateway
+         * uploads them, and the listener verifies the signature. */
+        xprslora_mt_mqtt_offer(wire, len);
     }
     bool ble = WANT("ble")    && near && xprsble_is_active() && xprsble_send(air, alen);
     /* Later, on the uplink's task: signing the announce here overflowed the
@@ -12475,7 +12481,9 @@ static int api_lora_json(char *buf, size_t cap)
              * no_clock, settling, bad (docs/lora.md section 8). */
             "\"obs\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu],"
             /* Our positions onto Meshtastic: out, capped, cleared. */
-            "\"pos\":[%lu,%lu,%lu]}",
+            "\"pos\":[%lu,%lu,%lu],"
+            /* MQTT copies (app docs/plan-mqtt.md): out, capped, skipped. */
+            "\"mqtt\":[%lu,%lu,%lu]}",
             (unsigned long)mt.rx_frames, (unsigned long)mt.rx_decoded,
             (unsigned long)mt.relayed, (unsigned long)mt.text_in,
             (unsigned long)mt.text_out, (unsigned long)mt.dm_acked,
@@ -12491,7 +12499,9 @@ static int api_lora_json(char *buf, size_t cap)
             (unsigned long)mt.obs_no_clock, (unsigned long)mt.obs_settling,
             (unsigned long)mt.obs_bad,
             (unsigned long)mt.pos_out, (unsigned long)mt.pos_capped,
-            (unsigned long)mt.pos_cleared);
+            (unsigned long)mt.pos_cleared,
+            (unsigned long)mt.mqtt_out, (unsigned long)mt.mqtt_capped,
+            (unsigned long)mt.mqtt_skipped);
     /* Who is out there, by the name that network gave them: the counters
      * say how much crossed, this says with whom. Six is a status page, not
      * a node list. */

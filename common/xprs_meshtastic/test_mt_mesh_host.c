@@ -896,6 +896,91 @@ static void test_pos(void)
            (unsigned)(g_b[0].st.pos_cleared + g_b[1].st.pos_cleared));
 }
 
+/* The MQTT copy (app docs/plan-mqtt.md): one LongFast text to the inbox,
+ * what a stock gateway uploads; the budget, the rooms that stay home, and a
+ * station with an uplink of its own airing none. */
+static bool g_uplink;
+static bool t_uplink(void *ctx) { (void)ctx; return g_uplink; }
+
+static void test_mqtt(void)
+{
+    /* The same node the core's listener derives (meshtastic_inbox.dart). */
+    CHECK(mt_inbox_node() == 0x36e28c32u);
+
+    mt_mesh_t *b = &g_b[0];
+    b->cfg.mqtt = true;
+    b->ops.uplink = t_uplink;
+    g_uplink = false;
+    b->mqtt_hour_ms = 0;
+    tick_all(20000);                          /* an empty queue to start */
+
+    const char *w = "t:message f:X1QZ3N d:X1FARR ts:2026-09-19_12:04:00 m:hello from the field";
+    int wl = (int)strlen(w);
+    g_nheard = 0;
+    g_ndl = 0;
+    uint32_t out0 = b->st.mqtt_out;
+    CHECK(mt_mesh_mqtt_offer(b, w, wl, false));
+    CHECK(!mt_mesh_mqtt_offer(b, w, wl, false));     /* once per packet */
+    tick_all(3000);
+    int hi = -1;
+    for (int i = 0; i < g_nheard; i++)
+        if (g_heard[i].h.to == mt_inbox_node()) hi = i;
+    CHECK(hi >= 0);
+    if (hi >= 0) {
+        heard_t *e = &g_heard[hi];
+        CHECK(e->port == MT_PORT_TEXT);
+        CHECK(strcmp(e->text, w) == 0);
+        CHECK(e->bitfield & MT_BITFIELD_OK_TO_MQTT);
+        CHECK(e->h.from == mt_node_of_call("X1QZ3N", 6));
+        CHECK(e->h.hop_start == MT_MQTT_HOPS && !e->h.want_ack);
+        CHECK(e->h.channel == mt_longfast_hash());
+        mt_hdr_t xh;
+        CHECK(mt_xprs_hdr_of(w, wl, b->self, &xh) && xh.id != e->h.id);
+    }
+    CHECK(b->st.mqtt_out == out0 + 1);
+    CHECK(find_dl("hello from the field", 1) < 0);   /* nobody translates it */
+
+    /* Rooms that stay off the internet, types nobody waits for, too long. */
+    uint32_t sk = b->st.mqtt_skipped;
+    CHECK(!mt_mesh_mqtt_offer(b, "t:message f:X1QZ3N scope:regional m:valley", 42, false));
+    CHECK(!mt_mesh_mqtt_offer(b, "t:message f:X1QZ3N scope:local m:room", 37, false));
+    CHECK(!mt_mesh_mqtt_offer(b, "t:observation f:X1QZ3N batt:80", 30, false));
+    CHECK(!mt_mesh_mqtt_offer(b, "t:message f:MT12345678 m:from the mesh", 38, false));
+    char longw[300];
+    int ln = snprintf(longw, sizeof longw, "t:message f:X1QZ3N d:X1FARR m:");
+    while (ln < MT_MQTT_ONE_FRAME + 5) longw[ln++] = 'x';
+    longw[ln] = 0;
+    CHECK(!mt_mesh_mqtt_offer(b, longw, ln, false));
+    CHECK(!mt_mesh_mqtt_offer(b, "t:message f:X1QZ3N d:X1FARR via:X3CCCC m:carried", 50, true));
+    CHECK(b->st.mqtt_skipped == sk + 6);
+
+    /* An uplink of its own: no copy. */
+    g_uplink = true;
+    CHECK(!mt_mesh_mqtt_offer(b, "t:message f:X1QZ3N d:X1FARR m:have wifi", 40, false));
+    g_uplink = false;
+
+    /* Six an hour, then refused until the hour turns. */
+    char m2[96];
+    int ok = 0;
+    for (int i = 0; i < 10; i++) {
+        int n = snprintf(m2, sizeof m2, "t:message f:X1QZ3N d:X1FARR m:note %d", i);
+        if (mt_mesh_mqtt_offer(b, m2, n, false)) ok++;
+        tick_all(3000);
+    }
+    CHECK(ok == MT_MQTT_PER_HOUR - 1);         /* one went out above */
+    CHECK(b->st.mqtt_capped >= 5);
+    g_now += 3600000;
+    int n = snprintf(m2, sizeof m2, "t:message f:X1QZ3N d:X1FARR m:next hour");
+    CHECK(mt_mesh_mqtt_offer(b, m2, n, false));
+    tick_all(3000);
+
+    /* Off unless the station asked for it. */
+    b->cfg.mqtt = false;
+    n = snprintf(m2, sizeof m2, "t:message f:X1QZ3N d:X1FARR m:switched off");
+    CHECK(!mt_mesh_mqtt_offer(b, m2, n, false));
+    b->ops.uplink = NULL;
+}
+
 void test_mesh(void)
 {
     for (int i = 0; i < 32; i++) g_npriv[i] = (uint8_t)(i + 1);
@@ -1481,6 +1566,7 @@ void test_mesh(void)
 
     test_obs();
     test_pos();
+    test_mqtt();
 
     printf("mt_mesh: %u frames heard, %u relayed, %u cancelled, %u texts in, %u out\n",
            (unsigned)(g_b[0].st.rx_frames + g_b[1].st.rx_frames),

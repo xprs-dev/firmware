@@ -878,6 +878,44 @@ Meshtastic 2.7.26 Heltec's LongFast text (2026-11-25,
 `models/sensecap-p1-pro/README.md`). Section 16 says what has not been
 measured.
 
+### Through Meshtastic's MQTT gateways (2026-12-14)
+
+A station with no internet of its own can still reach it through a stock
+Meshtastic node somebody else runs with an MQTT uplink. The design and the
+measurements are `app/docs/plan-mqtt.md`; this is the station's half.
+
+**The frame.** A stock gateway uploads only what it can decode on a channel
+it has, and the public broker passes only a few ports. So the copy is a
+TEXT message on LongFast under the default key, addressed to the **XPRS
+inbox** (`mt_inbox_node()`, `sha256("XPRS/mqtt/inbox")` read as a callsign's
+node, `!36e28c32`), with the OK-to-MQTT bit, `hop_limit` 2 and no ack. Its
+payload is the XPRS wire as its author signed it, at most 232 bytes
+(`MT_MQTT_ONE_FRAME`). Its id is bytes 4-7 of the packet's hash, not the
+XPRS frame's id: every stock node has already seen that one and would drop
+the copy as a duplicate. Being a DM to a node nobody owns, no Meshtastic
+app shows it; stock nodes relay it like any DM, and gateways upload it.
+
+**When** (`mt_mesh_mqtt_offer`): our own packets and those a person handed
+over (on an ESP32 the send path that already marks them; on the P1-Pro a
+phone's packet heard on Bluetooth with no `via:`), and only when all hold:
+
+- the station has no uplink of its own (`ops.uplink`: Reticulum up);
+- it is a `message`, `receipt`, `reaction`, `command` or `result`;
+- its scope allows the internet: never the Regional or Local room;
+- it fits one frame;
+- fewer than `MT_MQTT_PER_HOUR` (6) copies went out this hour.
+
+Each packet is copied once however often it is offered, and the copy waits
+in the queue as our own frames do. `mt_mqtt` turns it off. Counters:
+`mqtt_out`, `mqtt_capped`, `mqtt_skipped` in `mt_mesh_stats_t`.
+
+**The other end** is the core's `XprsMqttListener`
+(`core/lib/src/services/mqtt`): a server with `meshtastic_mqtt: [EU_868]`
+subscribes to the region's LongFast feed, keeps what is addressed to the
+inbox, and hands the wire to the receive door, where its signature is
+checked and mail is carried on. Nothing is published back: replies reach
+the walker the ordinary way.
+
 ## 9. `meshcore` mode
 
 The same three jobs on MeshCore's channel: XPRS inside a flood `RAW_CUSTOM`
@@ -1393,6 +1431,7 @@ serial. The radio settings are one section, and each bridge has its own.
 | | `broadcasts_per_hour` | `mt_bcast_hr` | 12 | XPRS broadcasts mirrored onto LongFast |
 | | `nodeinfo_min` | `mt_ni_min` | 180 | how often our nodes re-announce |
 | | `pos_min` | `mt_pos_min` | 60 | how often a position of ours is re-aired (sooner when it changes) |
+| | `mqtt` | `mt_mqtt` | `yes` | one copy of a packet held for the internet, for Meshtastic's MQTT gateways, when the station has no internet of its own (section 8, "Through Meshtastic's MQTT gateways") |
 | `[meshcore]` | `repeat` | `mc_repeat` | `yes` | relay MeshCore frames |
 | | `bridge` | `mc_bridge` | `yes` | translate both ways; adds `meshcore` to `serve:` |
 | | `broadcasts_per_hour` | `mc_bcast_hr` | 12 | XPRS broadcasts mirrored onto the public channel |

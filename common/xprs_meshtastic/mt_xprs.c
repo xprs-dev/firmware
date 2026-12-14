@@ -34,8 +34,18 @@ int mt_xprs_frame_len(int len, int part)
     return MT_HDR_LEN + 3 + 1 + varint_len(payload) + payload;
 }
 
+static bool hdr_and_hash(const char *wire, int len, uint32_t self_node,
+                         mt_hdr_t *out, uint8_t h[32]);
+
 bool mt_xprs_hdr_of(const char *wire, int len, uint32_t self_node,
                     mt_hdr_t *out)
+{
+    uint8_t h[32];
+    return hdr_and_hash(wire, len, self_node, out, h);
+}
+
+static bool hdr_and_hash(const char *wire, int len, uint32_t self_node,
+                         mt_hdr_t *out, uint8_t h[32])
 {
     xprs_t p;
     if (!xprs_parse(wire, len, &p)) return false;
@@ -46,7 +56,6 @@ bool mt_xprs_hdr_of(const char *wire, int len, uint32_t self_node,
     char text[XPRS_MAX_WIRE + 1];
     int tlen = xprs_signed_text(&p, text, sizeof text);
     if (tlen < 0) return false;
-    uint8_t h[32];
     xprs_sha256((const uint8_t *)text, (size_t)tlen, h);
 
     /* Meshtastic routers will flood this frame too, on its header alone,
@@ -95,6 +104,50 @@ static int build(const mt_hdr_t *h, const uint8_t *payload, int plen,
     d.payload_len = plen;
     int n = mt_data_encode(&d, frame + MT_HDR_LEN, MT_FRAME_MAX - MT_HDR_LEN);
     return n < 0 ? 0 : MT_HDR_LEN + n;
+}
+
+uint32_t mt_inbox_node(void)
+{
+    static const char seed[] = "XPRS/mqtt/inbox";
+    uint8_t h[32];
+    xprs_sha256((const uint8_t *)seed, sizeof seed - 1, h);
+    uint32_t v = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) |
+                 ((uint32_t)h[2] << 8) | h[3];
+    if (v <= 3u) v += 4u;                  /* as mt_node_of_call */
+    if (v == MT_BROADCAST) v = 0xFFFFFFFEu;
+    return v;
+}
+
+int mt_xprs_mqtt_frame(const char *wire, int len, uint32_t self_node,
+                       uint8_t lf_hash, uint8_t frame[MT_FRAME_MAX],
+                       mt_hdr_t *hdr)
+{
+    if (!wire || len <= 0 || len > MT_MQTT_ONE_FRAME) return 0;
+    mt_hdr_t h;
+    uint8_t hash[32];
+    if (!hdr_and_hash(wire, len, self_node, &h, hash)) return 0;
+    h.to = mt_inbox_node();
+    h.id = ((uint32_t)hash[4] << 24) | ((uint32_t)hash[5] << 16) |
+           ((uint32_t)hash[6] << 8) | hash[7];
+    if (!h.id) h.id = 1;
+    h.hop_limit = MT_MQTT_HOPS;
+    h.hop_start = MT_MQTT_HOPS;
+    h.want_ack = false;
+    h.next_hop = 0;
+    h.channel = lf_hash;
+    mt_hdr_build(&h, frame);
+    mt_data_t d = { 0 };
+    d.portnum = MT_PORT_TEXT;
+    d.payload = (const uint8_t *)wire;
+    d.payload_len = len;
+    d.has_bitfield = true;
+    d.bitfield = MT_BITFIELD_OK_TO_MQTT;
+    int n = mt_data_encode(&d, frame + MT_HDR_LEN, MT_FRAME_MAX - MT_HDR_LEN);
+    if (n <= 0) return 0;
+    if (!mt_crypt(mt_default_key, 16, h.from, h.id, frame + MT_HDR_LEN, n))
+        return 0;
+    if (hdr) *hdr = h;
+    return MT_HDR_LEN + n;
 }
 
 int mt_xprs_wrap(const char *wire, int len, uint32_t self_node,

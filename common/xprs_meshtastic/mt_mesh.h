@@ -94,6 +94,10 @@ typedef struct {
     int32_t  (*tz_offset)(void *ctx, bool *known);
     /* A verified nick for an XPRS callsign, when the station holds one. */
     bool     (*nick_of)(void *ctx, const char *call, char *out, int cap);
+    /* True when this station has an internet path of its own (Reticulum
+     * up): its packets reach the internet without anybody's MQTT gateway,
+     * so it airs no MQTT copy (optional; absent = no uplink). */
+    bool     (*uplink)(void *ctx);
     /* One log line (optional). */
     void     (*log)(void *ctx, const char *line);
     /* The Meshtastic keys learned, kept across a restart (optional): the
@@ -125,7 +129,11 @@ typedef struct {
     uint16_t nodeinfo_min;    /* how often a node of ours re-announces */
     uint16_t pos_min;         /* how often a position of ours is re-aired
                                  (0 = MT_POS_EVERY_MIN) */
+    bool     mqtt;            /* air MQTT copies (mt_mesh_mqtt_offer) */
 } mt_mesh_cfg_t;
+
+/* MQTT copies a station airs in an hour, at most (app docs/plan-mqtt.md). */
+#define MT_MQTT_PER_HOUR  6
 
 /* Two sizes. A board with PSRAM keeps the bridge there and can afford the
  * roomy one; a board without (the Heltec V3, measured 2026-09-19) had
@@ -329,6 +337,10 @@ typedef struct {
     /* Positions out (XPRS.md 9.11.5): aired; held back by the broadcast
      * hour; and positions withdrawn (pos:-, or a beacon without one). */
     uint32_t pos_out, pos_capped, pos_cleared;
+    /* MQTT copies (mt_mesh_mqtt_offer): aired; refused as over the hour's
+     * MT_MQTT_PER_HOUR; and not wanted (an uplink of our own, a room that
+     * stays off the internet, a type nobody waits for, too long). */
+    uint32_t mqtt_out, mqtt_capped, mqtt_skipped;
 } mt_mesh_stats_t;
 
 typedef struct {
@@ -367,6 +379,8 @@ typedef struct {
     uint32_t        bcast_head_ms;
     uint8_t         bcast_head;
     uint32_t        pos_look_ms;     /* the tick last looked at positions */
+    uint32_t        mqtt_hour_ms;    /* when the MQTT copies' hour began */
+    uint8_t         mqtt_count;      /* copies aired in it */
     mt_mesh_stats_t st;
     /* Scratch, owned by the instance: the bearer task's stack is 5 KB and
      * shared with every other bearer (docs/esp32.md, the stack floors). */
@@ -399,6 +413,22 @@ void mt_mesh_note_xprs_frame(mt_mesh_t *m, const uint8_t *frame, int len);
 void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin);
 
 void mt_mesh_tick(mt_mesh_t *m, uint32_t now_ms);
+
+/* An XPRS packet this station holds for the internet with no internet of
+ * its own: air ONE copy that stock Meshtastic gateways upload to MQTT, where
+ * XPRS listeners take it (app docs/plan-mqtt.md). Call it for our own
+ * packets and those a person handed over (Bluetooth, the LAN, the UI),
+ * never for traffic heard from other stations. It refuses, and counts:
+ * an uplink of our own (ops.uplink), the Local and Regional rooms (they
+ * stay off the internet, XPRS.md 9.11), a type nobody waits for (only
+ * message, receipt, reaction, command, result), a wire longer than one
+ * frame, a translation from the mesh, and anything past MT_MQTT_PER_HOUR.
+ * [first_hand]: take it only when nobody carried it (no via:), for a
+ * station that cannot tell a person's packet from a relayed one otherwise
+ * (the P1-Pro hears phones on Bluetooth as adverts). True when a copy was
+ * queued. */
+bool mt_mesh_mqtt_offer(mt_mesh_t *m, const char *wire, int len,
+                        bool first_hand);
 
 /* Change the station's nick (announced at the next NodeInfo). */
 void mt_mesh_set_nick(mt_mesh_t *m, const char *nick);
