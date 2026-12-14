@@ -156,6 +156,7 @@ static uint32_t heap_floor(void);   /* the board's, or the default above */
 #include "esp_system.h"
 #include "xprs_psram.h"
 #include "xprs_vol.h"
+#include "esp_app_desc.h"
 #include "xprs_core.h"
 #include "xcarry.h"
 
@@ -608,6 +609,9 @@ static struct askq_s s_ask_over;
 static volatile uint8_t s_askq_w, s_askq_r, s_askq_n;
 static volatile bool s_ask_over_pending;
 static volatile bool s_wipe_req;   /* Settings asked for the archive to go */
+static const char *volatile s_wipe_why = "wiped";   /* who asked, for the note */
+static volatile bool s_idx_repair_req;
+static void idx_note_format(const char *why, unsigned long kept);  /* below */
 /* The storage report found /idx full of space no file owns (twice running,
  * idx_lost_space): idx_task closes the archive and restarts, and the next
  * boot formats, whatever its own check makes of the volume. A runtime
@@ -615,6 +619,7 @@ static volatile bool s_wipe_req;   /* Settings asked for the archive to go */
  * (gossip, the file store, the log). The mark lives in RTC memory, so it
  * survives esp_restart and nothing else. */
 #define IDX_LOST_MAGIC 0x1D71057Fu
+#define IDX_REPAIR_MAGIC 0x1D7E9A1Au   /* the same, asked by an owner */
 static RTC_NOINIT_ATTR uint32_t s_idx_lost_mark;
 static volatile bool s_idx_lost_req;
 /* An owner's cmd:zstore zd:repair=1: when to restart and format, after the
@@ -9265,7 +9270,8 @@ static int zapi_store(const char *zd, int step, xz_t *z, char *m, int mcap)
         }
     }
     if (clearing && step == 1) {
-        xprsindex_clear_others(st);           /* false: one already running */
+        if (xprsindex_clear_others(st))       /* false: one already running */
+            idx_note_format("an owner cleared other people's records (zd:clear)", 0);
         ESP_LOGW(TAG, "cmd:zstore: clearing other people's records");
         return 202;
     }
@@ -9418,6 +9424,49 @@ esp_err_t xapp_mount_card_sdspi(int spi_host, int sclk, int mosi, int miso, int 
 static wl_handle_t s_fat_wl = WL_INVALID_HANDLE;
 static bool s_idx_migrate;
 
+/*
+ * Why the store was last formatted or emptied (2026-12-14). A C3 (X3SQS6,
+ * 2026-12-11) came up with only its mail, the shape every format here
+ * leaves, and nothing said which path had done it. Each one now writes a
+ * line to /idx/formatted on the volume it emptied: what did it, the
+ * firmware, the reset reason of that boot, the uptime and the mail kept.
+ * Read back at boot and shown in /api/diag as store.formatted. A store that
+ * lost its records with no new line was not emptied by any path of ours.
+ */
+#define IDX_FMT_NOTE "/idx/formatted"
+static char s_fmt_note[128];
+
+static void idx_note_format(const char *why, unsigned long kept)
+{
+    const esp_app_desc_t *d = esp_app_get_description();
+    snprintf(s_fmt_note, sizeof s_fmt_note,
+             "%s; fw %s; reset %d; up %lus; mail kept %lu",
+             why, d ? d->version : "?", (int)esp_reset_reason(),
+             (unsigned long)(esp_timer_get_time() / 1000000ULL), kept);
+    FILE *f = fopen(IDX_FMT_NOTE, "w");
+    if (f) {
+        fputs(s_fmt_note, f);
+        fclose(f);
+    }
+    ESP_LOGW(TAG, "storage: noted: %s%s", s_fmt_note, f ? "" : " (not written)");
+}
+
+static void idx_note_load(void)
+{
+    if (s_fmt_note[0]) return;           /* this boot wrote one already */
+    FILE *f = fopen(IDX_FMT_NOTE, "r");
+    if (!f) return;
+    size_t n = fread(s_fmt_note, 1, sizeof s_fmt_note - 1, f);
+    fclose(f);
+    s_fmt_note[n] = '\0';
+    /* Shown in JSON: keep it to what this file writes. */
+    for (size_t i = 0; s_fmt_note[i]; i += 1) {
+        unsigned char ch = (unsigned char)s_fmt_note[i];
+        if (ch == '"' || ch == '\\' || ch < 0x20) s_fmt_note[i] = ' ';
+    }
+    ESP_LOGI(TAG, "storage: last emptied: %s", s_fmt_note);
+}
+
 esp_err_t xapp_mount_flash(void)
 {
     if (xprs_vol_mount_littlefs("/idx", "storage", false) == ESP_OK) {
@@ -9441,6 +9490,7 @@ esp_err_t xapp_mount_flash(void)
     if (err == ESP_OK) {
         ESP_LOGW(TAG, "storage: formatted as LittleFS");
         xapp_storage_own_flash();
+        idx_note_format("did not mount, formatted", 0);
     } else {
         ESP_LOGE(TAG, "storage did not mount: %s", esp_err_to_name(err));
     }
@@ -9562,7 +9612,7 @@ static uint8_t *idx_rescue_buf(size_t *cap)
  * heap for it, and what does not fit is lost, out loud. With no buffer at all
  * the format still runs: a volume that cannot create a file archives nothing.
  */
-static void idx_rescue_and_format(void)
+static void idx_rescue_and_format(const char *why)
 {
     size_t cap = 0;
     uint8_t *buf = idx_rescue_buf(&cap);
@@ -9576,11 +9626,15 @@ static void idx_rescue_and_format(void)
         xprsindex_close(s_index);
         s_index = NULL;
     }
-    esp_err_t fe = esp_vfs_fat_spiflash_format_rw_wl("/idx", "storage");
+    /* The file system it is. The FAT formatter on a LittleFS volume writes
+     * FAT under the mounted LittleFS, and the next boot's move to LittleFS
+     * would keep the mail alone a second time. */
+    esp_err_t fe = xprs_vol_format("/idx", "storage");
     ESP_LOGE(TAG, "storage: format %s", esp_err_to_name(fe));
     s_index = idx_open();
     if (s_index && used) xprsindex_restore_mail(s_index, buf, used);
     free(buf);
+    idx_note_format(why, (unsigned long)n);
 }
 
 /*
@@ -9622,6 +9676,7 @@ static void idx_migrate_to_littlefs(void)
     if (e == ESP_OK) {
         s_index = idx_open();
         if (s_index && used) xprsindex_restore_mail(s_index, buf, used);
+        idx_note_format("moved from FAT to LittleFS", (unsigned long)n);
     }
     free(buf);
 }
@@ -10699,16 +10754,21 @@ static void idx_task(void *arg)
         /* Before the store opens: the walk below must not race its writer,
          * and the FAT VFS deadlocks a directory walk against one
          * (docs/esp32.md). */
-        bool forced = s_idx_lost_mark == IDX_LOST_MAGIC;
+        bool repair = s_idx_lost_mark == IDX_REPAIR_MAGIC;
+        bool forced = repair || s_idx_lost_mark == IDX_LOST_MAGIC;
         s_idx_lost_mark = 0;
         if (forced && s_idx_own_flash)
             ESP_LOGE(TAG, "storage: the last run found space no file owns; "
                           "formatting");
         bool damaged = s_idx_own_flash && (idx_volume_damaged() || forced);
         xprsindex_set_volinfo(idx_volinfo);
+        idx_note_load();
         s_index = idx_open();
         if (s_idx_migrate) idx_migrate_to_littlefs();
-        else if (damaged) idx_rescue_and_format();
+        else if (damaged)
+            idx_rescue_and_format(repair ? "an owner asked for a repair (zd:repair)"
+                                  : forced ? "the last run found space no file owns"
+                                           : "the boot check found the volume damaged");
         xprsindex_set_own(s_index, s_call);
         xprsindex_set_mine(s_index, idx_is_ours);
         /* The FAT partition is ~11 MB here; leave room for the log + stats.
@@ -11869,6 +11929,7 @@ named_done:
         if (s_idx_repair_at_ms && (int32_t)(now_ms() - s_idx_repair_at_ms) >= 0) {
             s_idx_repair_at_ms = 0;
             s_idx_lost_req = true;
+            s_idx_repair_req = true;
         }
         if (s_idx_lost_req) {
             s_idx_lost_req = false;
@@ -11877,7 +11938,7 @@ named_done:
                 xprsindex_close(s_index);   /* the mail stays for the boot */
                 s_index = NULL;
             }
-            s_idx_lost_mark = IDX_LOST_MAGIC;
+            s_idx_lost_mark = s_idx_repair_req ? IDX_REPAIR_MAGIC : IDX_LOST_MAGIC;
             ESP_LOGE(TAG, "storage: restarting to format /idx");
             vTaskDelay(pdMS_TO_TICKS(200));
             esp_restart();
@@ -11904,6 +11965,7 @@ named_done:
                 closedir(d);
             }
             if (!s_idx_none) s_index = idx_open();
+            idx_note_format(s_wipe_why, 0);
         xprsindex_set_own(s_index, s_call);
         xprsindex_set_mine(s_index, idx_is_ours);
         /* The FAT partition is ~11 MB here; leave room for the log + stats.
@@ -12047,6 +12109,7 @@ static void settings_ok(int row)
             xprslora_detect_start((uint32_t)atoi(xcfg_get("lora_detect_s", "0")));
         break;
     case 13:
+        s_wipe_why = "deleted from the Settings panel";
         s_wipe_req = true;   /* idx_task owns the storage; it does the deed */
         break;
     case 14:
@@ -13224,7 +13287,10 @@ static void ui_task(void *arg)
             settings_ok(s_sel[6]);
             force = true;
         }
-        if (ch == 'W') s_wipe_req = true;   /* scripted archive wipe */
+        if (ch == 'W') {                    /* scripted archive wipe */
+            s_wipe_why = "deleted over the console (W)";
+            s_wipe_req = true;
+        }
 
         uint64_t now_us = esp_timer_get_time();
         if (s_rotate && now_us >= s_rotate_next_us) {
@@ -13347,6 +13413,7 @@ void xapp_run(const xapp_board_t *board)
 
     s_board = board;
     s_api_cfg.capture_screen = app_capture_screen;
+    s_api_cfg.store_note = s_fmt_note;
     s_api_cfg.board = board->board_id;
 
     /* NVS through the guard (xprs_nvs_guard.h): an NVS that will not open is

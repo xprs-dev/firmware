@@ -150,6 +150,10 @@ typedef struct {
      *  how many were asked, 0 when none is in reach. The answer comes back
      *  through xwc_pos_found. Optional; NULL offers no such button. */
     int (*locate)(void);
+
+    /** Why the store was last formatted or emptied, one line, or "" (the
+     *  station's own note, /idx/formatted). /api/diag store.formatted. */
+    const char *store_note;
 } xprs_api_cfg_t;
 
 /** Start the server. The cfg (and everything it points at) must outlive it. */

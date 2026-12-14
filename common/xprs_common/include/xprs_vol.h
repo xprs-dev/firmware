@@ -32,6 +32,11 @@ esp_err_t xprs_vol_mount_littlefs(const char *mount, const char *label, bool for
 /** Unmount it again (before a format or a migration). */
 void xprs_vol_unmount_littlefs(const char *label);
 
+/** Format the volume at @p mount with the file system it has: LittleFS when
+ *  it was mounted as such (xprs_vol_mount_littlefs), else FAT over wear
+ *  levelling on partition @p label. */
+esp_err_t xprs_vol_format(const char *mount, const char *label);
+
 /** Total and free bytes of the volume at @p mount (FAT or LittleFS). */
 esp_err_t xprs_vol_info(const char *mount, uint64_t *total, uint64_t *freeb);
 

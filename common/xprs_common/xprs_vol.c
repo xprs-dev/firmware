@@ -63,3 +63,9 @@ void xprs_vol_unmount_littlefs(const char *label)
     if (label && esp_littlefs_mounted(label)) esp_vfs_littlefs_unregister(label);
     if (label && strcmp(label, s_lfs_label) == 0) s_lfs_mount[0] = '\0';
 }
+
+esp_err_t xprs_vol_format(const char *mount, const char *label)
+{
+    if (xprs_vol_is_littlefs(mount)) return esp_littlefs_format(s_lfs_label);
+    return esp_vfs_fat_spiflash_format_rw_wl(mount, label);
+}

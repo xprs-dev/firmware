@@ -708,6 +708,9 @@ static esp_err_t h_diag(httpd_req_t *req)
                           ",\"starved\":{\"who\":\"%s\",\"cores\":%lu}",
                           starved, (unsigned long)cores);
     }
+    if (s_cfg->store_note && s_cfg->store_note[0] && n > 0 && n < (int)cap)
+        n += snprintf(out + n, cap - n, ",\"store\":{\"formatted\":\"%s\"}",
+                      s_cfg->store_note);
     if (n > 0 && n < (int)cap)
         n += snprintf(out + n, cap - n, "}");
     httpd_resp_set_type(req, "application/json");
