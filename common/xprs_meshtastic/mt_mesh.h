@@ -94,10 +94,6 @@ typedef struct {
     int32_t  (*tz_offset)(void *ctx, bool *known);
     /* A verified nick for an XPRS callsign, when the station holds one. */
     bool     (*nick_of)(void *ctx, const char *call, char *out, int cap);
-    /* True when this station has an internet path of its own (Reticulum
-     * up): its packets reach the internet without anybody's MQTT gateway,
-     * so it airs no MQTT copy (optional; absent = no uplink). */
-    bool     (*uplink)(void *ctx);
     /* One log line (optional). */
     void     (*log)(void *ctx, const char *line);
     /* The Meshtastic keys learned, kept across a restart (optional): the
@@ -119,6 +115,10 @@ typedef struct {
      * barred pos: value and acc: in metres); false when it shares none.
      * Asked now and then by the tick (optional). */
     bool     (*self_pos)(void *ctx, char *pos, int cap, uint32_t *acc_m);
+    /* True when this station has an internet path of its own (Reticulum
+     * up): its packets reach the internet without anybody's MQTT gateway,
+     * so it airs no MQTT copy (optional; absent = no uplink). */
+    bool     (*uplink)(void *ctx);
     void      *ctx;
 } mt_mesh_ops_t;
 

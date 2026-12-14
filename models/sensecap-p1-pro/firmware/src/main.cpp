@@ -703,6 +703,7 @@ static void mesh_begin(void)
         .bridge = cfg_bool("mt_bridge", true),
         .bcast_per_hour = 12,
         .nodeinfo_min = 180,
+        .pos_min = 0,           /* GCC 7's C++ wants every field in order */
         /* No WiFi here, so never an uplink of our own: a phone's packet
          * for the internet gets one copy for Meshtastic's MQTT gateways
          * (app docs/plan-mqtt.md). */
@@ -720,6 +721,7 @@ static void mesh_begin(void)
         .keys_load = mt_keys_load, .keys_save = mt_keys_save,
         .vnodes_load = mt_vnodes_load, .vnodes_save = mt_vnodes_save,
         .self_pos = NULL,       /* GCC 7's C++ wants every field in order */
+        .uplink = NULL,         /* no WiFi: never an uplink of our own */
         .ctx = NULL,
     };
     mt_mesh_init(&s_mesh, &ops, &cfg, nst_call(), xcfg_get("name", ""));
