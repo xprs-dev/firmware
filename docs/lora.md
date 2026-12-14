@@ -591,7 +591,14 @@ firmware answers a NodeInfo REQUEST from one node only once in 12 hours.
   LongFast from the author's node, at most `mt_bcast_hr` (12) an hour per
   station.
 - Replies keep their thread both ways (`r:` and `reply_id`), through a ring
-  of recent pairs. A thumb or a heart tapback is `add:like`, and back.
+  of recent pairs: the last 128 texts each way (32 on a board without
+  PSRAM), in memory, so a reply to an older one, or to one from before a
+  restart, crosses as plain words; `reply_unmapped` counts those and the log
+  says so every twentieth time. Meshtastic people also name each other in
+  the words (`@!92550b8c`, a node id; `@7811`, a default short name): those
+  stay words on the wire, and the readers (the app's chat, the web chat)
+  show them as mentions. A thumb or a heart tapback is `add:like`, and
+  back.
 - A NodeInfo becomes an unsigned `t:identity f:MT… nick:…`, at most every six
   hours per node unless the name changes.
 - Every translation carries `via:<bridge>` and `zmid:<from><id>` and is dated

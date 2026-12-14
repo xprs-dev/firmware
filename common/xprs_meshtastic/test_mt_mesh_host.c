@@ -1421,6 +1421,64 @@ void test_mesh(void)
         g_b[0].cfg.bcast_per_hour = hour;
     }
 
+    /* 23. A reply stays a reply on a busy channel. N answers its own text
+     *     after forty others (more than the id map once held), and an XPRS
+     *     reply to that text reaches N carrying Meshtastic's reply_id. A
+     *     reply to something no bridge carried crosses as words, counted. */
+    {
+        g_ndl = 0;
+        uint32_t first = n_send(MT_BROADCAST, MT_PORT_TEXT, "first words", 11,
+                                false, 0, 0, 0, false);
+        tick_all(3000);
+        int fi = find_dl("m:first words", 0);
+        CHECK(fi >= 0);
+        char fx[XPRS_ID_LEN] = "";
+        if (fi >= 0) xprs_id_of(g_dl[fi].wire, g_dl[fi].len, fx);
+        char t[24];
+        for (int i = 0; i < 40; i++) {
+            g_ndl = 0;
+            snprintf(t, sizeof t, "chatter %d", i);
+            n_send(MT_BROADCAST, MT_PORT_TEXT, t, (int)strlen(t), false, 0, 0, 0, false);
+            tick_all(3000);
+        }
+        g_ndl = 0;
+        uint32_t lost0 = g_b[0].st.reply_unmapped;
+        n_send(MT_BROADCAST, MT_PORT_TEXT, "an answer", 9, false, 0, first, 0, false);
+        tick_all(3000);
+        char want[24];
+        snprintf(want, sizeof want, " r:%s", fx);
+        int ai = find_dl("m:an answer", 0);
+        CHECK(ai >= 0 && strstr(g_dl[ai].wire, want) != NULL);
+        CHECK(g_b[0].st.reply_unmapped == lost0);
+
+        for (int i = 0; i < NB; i++) budget_reset(&g_b[i]);
+        g_nheard = 0;
+        char w[160];
+        snprintf(w, sizeof w, "t:message f:X1RPLY ts:2026-09-19_12:06:00 scope:regional r:%s m:replying late", fx);
+        for (int i = 0; i < NB; i++) mt_mesh_on_xprs(&g_b[i], w, (int)strlen(w), MT_XPRS_HEARD);
+        tick_all(12000);
+        int hi = find_heard_text("replying late");
+        CHECK(hi >= 0 && g_heard[hi].reply_id == first);
+
+        g_nheard = 0;
+        uint32_t l0 = g_b[0].st.reply_unmapped, l1 = g_b[1].st.reply_unmapped;
+        snprintf(w, sizeof w, "t:message f:X1RPLY ts:2026-09-19_12:07:00 scope:regional r:ZZZZZZ m:to an xprs message");
+        for (int i = 0; i < NB; i++) mt_mesh_on_xprs(&g_b[i], w, (int)strlen(w), MT_XPRS_HEARD);
+        tick_all(12000);
+        hi = find_heard_text("to an xprs message");
+        CHECK(hi >= 0 && g_heard[hi].reply_id == 0);
+        /* each bridge counts what it took on, as text_out */
+        CHECK(g_b[0].st.reply_unmapped == l0 + 1 && g_b[1].st.reply_unmapped == l1 + 1);
+
+        g_ndl = 0;
+        uint32_t b0 = g_b[0].st.reply_unmapped;
+        n_send(MT_BROADCAST, MT_PORT_TEXT, "to the unknown", 14, false, 0, 0x7777, 0, false);
+        tick_all(3000);
+        ai = find_dl("m:to the unknown", 0);
+        CHECK(ai >= 0 && strstr(g_dl[ai].wire, " r:") == NULL);
+        CHECK(g_b[0].st.reply_unmapped == b0 + 1);
+    }
+
     test_obs();
     test_pos();
 

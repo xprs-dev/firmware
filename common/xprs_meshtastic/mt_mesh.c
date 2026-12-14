@@ -536,6 +536,10 @@ static void text_in(mt_mesh_t *m, const mt_hdr_t *h, const mt_data_t *d,
     bool consent = d->has_bitfield && (d->bitfield & MT_BITFIELD_OK_TO_MQTT);
     const char *scope = (dst && consent) ? NULL : "regional";
     const char *rx = idmap_xid(m, d->reply_id);
+    if (d->reply_id && !rx && m->st.reply_unmapped++ % 20 == 0)
+        mlog(m, "mt: a reply to %08x crosses as words: not in the id map "
+             "(%lu so far)", (unsigned)d->reply_id,
+             (unsigned long)m->st.reply_unmapped);
     char zmid[20];
     snprintf(zmid, sizeof zmid, "%08x%08x", (unsigned)h->from, (unsigned)h->id);
     xprs_t *p = &m->xb;
@@ -1707,7 +1711,8 @@ void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin)
                  ? MT_BITFIELD_OK_TO_MQTT : 0;
     const char *rv;
     int rn;
-    if (get(p, "r", &rv, &rn)) d.reply_id = idmap_mesh(m, rv, rn);
+    bool answers = get(p, "r", &rv, &rn);
+    if (answers) d.reply_id = idmap_mesh(m, rv, rn);
 
     if (react) {
         const char *av;
@@ -1765,6 +1770,9 @@ void mt_mesh_on_xprs(mt_mesh_t *m, const char *wire, int len, int origin)
     sv->crossed_ms = now ? now : 1;      /* its position may follow (pos_look) */
     idmap_put(m, id, xid);
     m->st.text_out++;
+    if (answers && !d.reply_id && m->st.reply_unmapped++ % 20 == 0)
+        mlog(m, "mt: %s answers %.*s, not in the id map: aired as words "
+             "(%lu so far)", xid, rn, rv, (unsigned long)m->st.reply_unmapped);
     mlog(m, "mt: %s %s -> %08x as %08x/%08x (%s)", react ? "like" : "text",
          xid, (unsigned)to, (unsigned)sv->num, (unsigned)id, sv->call);
 

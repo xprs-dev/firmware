@@ -141,7 +141,7 @@ typedef struct {
 #define MT_NODES      12
 #define MT_VNODES     12
 #define MT_SEEN       40
-#define MT_IDMAP      12
+#define MT_IDMAP      32
 #define MT_PENDING    2
 #else
 #define MT_KEYS       32
@@ -149,7 +149,7 @@ typedef struct {
 #define MT_NODES      24
 #define MT_VNODES     24
 #define MT_SEEN       64
-#define MT_IDMAP      16
+#define MT_IDMAP      128
 #define MT_PENDING    4
 #endif
 #define MT_SEEN_MS    600000u       /* ten minutes, as the firmware's history */
@@ -307,6 +307,10 @@ typedef struct {
     uint32_t relayed, relay_cancelled, relay_skipped;
     uint32_t text_in, text_out, dm_acked, dm_rekeyed, receipts;
     uint32_t dm_not_here;      /* DMs to a node this bridge never heard, left */
+    /* Replies that crossed as plain words: the message they answer is not
+     * in the id map (older than its last MT_IDMAP texts, before a restart,
+     * or never on this bridge), so the reply_id / r: could not be named. */
+    uint32_t reply_unmapped;
     uint32_t nodeinfo_out, bcast_capped, dropped;
     uint32_t pki_in, pki_fail, key_asks;
     /* Mirroring XPRS onto the mesh: heard traffic refused for want of a
