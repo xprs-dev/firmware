@@ -21,11 +21,13 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
 # ── LVGL, for one black-and-white page (common/xprs_ui_paper) ─────────────
-# The faces the page uses. 14 is the Kconfig default; 32 is the temperature.
+# The faces the page uses. 14 is the Kconfig default. The temperature's 32 is
+# not LVGL's whole face but paper_temp32 (common/xprs_ui_paper), its digits
+# only: the full face was 41 KB, and the slot was 17 KB over (2026-12-14).
 CONFIG_LV_FONT_MONTSERRAT_12=y
 CONFIG_LV_FONT_MONTSERRAT_16=y
 CONFIG_LV_FONT_MONTSERRAT_20=y
-CONFIG_LV_FONT_MONTSERRAT_32=y
+# CONFIG_LV_FONT_MONTSERRAT_32 is not set
 CONFIG_LV_BUILD_EXAMPLES=n
 # The page is labels and plain objects. Everything else is compiled for
 # nothing (the same trim as the T-Deck's, plus the table and chart it uses

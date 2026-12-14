@@ -166,6 +166,10 @@ static char s_wifi_note[32];
 /* ── Widgets ───────────────────────────────────────────────────────────── */
 
 static lv_obj_t *s_lbl_call, *s_lbl_batt;
+/* Montserrat 32 with only what a temperature is written in ("-./0-9"):
+ * the whole face was 41 KB of a full app slot (paper_temp32.c). */
+LV_FONT_DECLARE(paper_temp32);
+
 static lv_obj_t *s_lbl_temp, *s_deg, *s_lbl_unit, *s_lbl_rh, *s_lbl_rh_cap;
 static lv_obj_t *s_lbl_reach;
 static lv_obj_t *s_lbl_dev[XUP_DEVS];
@@ -241,7 +245,7 @@ static void build(void)
     s_lbl_batt = label(bar, &lv_font_montserrat_14, paper, 0, 2);
     lv_obj_align(s_lbl_batt, LV_ALIGN_TOP_RIGHT, -5, 2);
 
-    s_lbl_temp = label(scr, &lv_font_montserrat_32, ink, 6, 23);
+    s_lbl_temp = label(scr, &paper_temp32, ink, 6, 23);
     s_deg = lv_obj_create(scr);
     lv_obj_remove_style_all(s_deg);
     lv_obj_set_size(s_deg, 8, 8);

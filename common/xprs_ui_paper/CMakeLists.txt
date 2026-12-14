@@ -5,7 +5,7 @@
 # one of the three. LVGL arrives from the component registry via
 # idf_component.yml.
 idf_component_register(
-    SRCS "xprs_ui_paper.c"
+    SRCS "xprs_ui_paper.c" "paper_temp32.c"
     INCLUDE_DIRS "."
     REQUIRES lvgl__lvgl esp_timer esp_wifi log mbedtls heap xprs_ui_api xprs_station
 )
