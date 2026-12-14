@@ -768,7 +768,9 @@ static void mesh_nodes(void)
  * neighbours is still well inside a wire. */
 static int beacon(char *out, int cap, const char *link, int peers)
 {
-    int n = snprintf(out, (size_t)cap, "t:observation f:%s link:%s peers:%d", nst_call(), link, peers);
+    /* kind: what board this is (XPRS.md 15.5), so a phone can name it. */
+    int n = snprintf(out, (size_t)cap, "t:observation f:%s link:%s kind:sensecap-p1-pro peers:%d",
+                     nst_call(), link, peers);
     if (n <= 0 || n >= cap) return n;
     n += hears_render(out + n, cap - n - (5 + XPRSSIG_B85_LEN));
     return nst_sign(out, n, cap);

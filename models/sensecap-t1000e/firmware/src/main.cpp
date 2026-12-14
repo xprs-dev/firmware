@@ -856,8 +856,11 @@ static int beacon(char *out, int cap, bool lean)
 {
     char tf[32];
     nst_time_field(tf, sizeof tf);
-    int n = snprintf(out, (size_t)cap, "t:observation f:%s link:ble peers:%d %s",
-                     nst_call(), hears_count(), tf);
+    /* kind: what board this is (XPRS.md 15.5); the lean beacon leaves it
+     * to the full one, a receiver keeps it once heard. */
+    int n = snprintf(out, (size_t)cap, "t:observation f:%s link:ble%s%s peers:%d %s",
+                     nst_call(), lean ? "" : " kind:", lean ? "" : FW_BOARD,
+                     hears_count(), tf);
     if (n <= 0 || n >= cap) return n;
     int room = cap - (5 + XPRSSIG_B85_LEN);
     n += readings(out + n, room - n, lean);

@@ -5075,7 +5075,11 @@ static void mesh_drain(void)
 
 /* ── What we say ────────────────────────────────────────────────────────── */
 
-/* t:observation f:<call> link:espnow peers:<n> — §10.6, and §10.6.1's rule that
+/* What board this is rides every observation as kind:<board id> (XPRS.md
+ * 15.5: the catalogue id, `heltec-v3`), so a phone lists it as
+ * "X3SQS6 (Heltec V3)" with its picture, owner or not.
+ *
+ * t:observation f:<call> link:espnow peers:<n> — §10.6, and §10.6.1's rule that
  * a reading belongs to the bearer it names, which is why this says espnow and
  * the LAN beacon below says lan. */
 /* One beacon body, per bearer: peers: is the FULL count of directly-heard
@@ -5157,6 +5161,7 @@ static int observation_beacon(const char *bearer, char *out, int cap,
         xprs_put(&p, "t", "observation"); \
         xprs_put(&p, "f", s_call); \
         xprs_put(&p, "link", bearer); \
+        xprs_put(&p, "kind", s_board ? s_board->board_id : ""); \
         xprs_put(&p, "peers", peers); \
         xprs_put(&p, "uptime", up); \
         xprs_put(&p, "lifetime", life); \
