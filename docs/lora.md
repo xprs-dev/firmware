@@ -8,12 +8,52 @@ does on each of the three protocols it can speak. The protocol side is
 behind the choices here is `docs/esp32.md`; the operator commands are
 `docs/API.md`.
 
+### At a glance: what a station does on Meshtastic and on MeshCore
+
+A station with a LoRa radio is a full member of the Meshtastic or the
+MeshCore network around it, not just a guest on its channel. In either
+network it does four jobs at once, and each can be switched off on its own:
+
+| | Meshtastic (`meshtastic` mode, the default) | MeshCore (`meshcore` mode) |
+|---|---|---|
+| **Repeats** the network's own traffic for its users | yes: Meshtastic's managed flood with the timing of a stock node in the CLIENT role, including frames it cannot read (private channels, other people's direct messages). `mt_repeat`, on by default. Section 8, "The repeater" | yes: MeshCore's flood repeater (its hash appended to the path, at most 8 hops) and direct-routed packets when it is the next hop. `mc_repeat`, on by default. Section 9, "The repeater" paragraph |
+| **Is a node** that the network's users see | yes: a NodeInfo for the station and one for every XPRS callsign whose words it carries | yes: a signed advert for the station and for every XPRS callsign whose words it carries |
+| **Bridges** messages between the two networks' users | the public channel (the Regional room only) and direct messages, both ways; replies, likes and names cross. `mt_bridge` | the public channel and direct messages, both ways; no reactions (MeshCore has none). `mc_bridge` |
+| **Positions** | both ways: Meshtastic positions and telemetry into XPRS; XPRS positions (never readings) out | none |
+| **Carries XPRS** between our own stations | inside Meshtastic frames (private port 0x158). Stock Meshtastic nodes relay them, so XPRS crosses the whole Meshtastic mesh | inside a MeshCore `RAW_CUSTOM`. Stock MeshCore repeaters do NOT relay that type, so XPRS reaches only stations in direct range; what the bridge translates crosses the whole mesh |
+
+Which board does which:
+
+| board | Meshtastic | MeshCore | both networks |
+|---|---|---|---|
+| T-Deck (ESP32-S3, 8 MB PSRAM) | repeater and bridge | repeater and bridge | `rotate` (section 10) or `both` (section 11) |
+| Heltec V3 (ESP32-S3, no PSRAM) | repeater and bridge, smaller tables | refused: not enough RAM | no |
+| SenseCAP P1-Pro (nRF52840), since 2026-11-25 | repeater and bridge | not on this board | no |
+| SenseCAP T1000-E (nRF52840 card) | repeater only, no bridge | repeater only, no bridge | whichever of the two auto-detect finds on the air |
+
+What every board shares, whatever the network:
+
+- **Repeating costs XPRS airtime.** Every relayed frame spends the same
+  hourly budget as our own traffic (10% in `eu`), so a busy neighbourhood
+  takes airtime from XPRS. Our own frames go before relays in the queue,
+  and a relay not aired within a minute is dropped.
+- **Only in that network's mode.** In `xprs` mode the radio is on our own
+  channel and repeats neither network. A station moved to XPRS LoRa for a
+  firmware update (`cmd:zchan`, section 14) repeats nothing until it moves
+  back.
+- **No phone app of either network connects to our station as its radio.**
+  Their users reach us through their own node, over the air.
+- **Counters.** On an ESP32, `/api/status` has `lora.mt.relayed` and
+  `lora.mc.relayed` (plus `lora.mc.relay_skipped`, packets not ours to
+  relay). On the P1-Pro the serial `?` command prints a `meshtastic:` line
+  with `relayed=` and `cancelled=` (somebody else relayed first).
+
 It was called `meshtastic.md` until 2026-09-21, when Meshtastic had become
 one of three sections in it.
 
 **Contents**
 
-1. [One radio, three networks](#1-one-radio-three-networks)
+1. [One radio, four modes](#1-one-radio-four-modes)
 2. [What every mode shares](#2-what-every-mode-shares)
 3. [The channel is a setting](#3-the-channel-is-a-setting)
 4. [Auto-detect: which networks are actually reachable](#4-auto-detect-which-networks-are-actually-reachable)
@@ -23,11 +63,12 @@ one of three sections in it.
 8. [`meshtastic` mode](#8-meshtastic-mode)
 9. [`meshcore` mode](#9-meshcore-mode)
 10. [Taking turns on two networks](#10-taking-turns-on-two-networks)
-11. [Configuration](#11-configuration)
-12. [Memory and stack](#12-memory-and-stack)
-13. [Measured on the bench](#13-measured-on-the-bench)
-14. [Lessons learned](#14-lessons-learned)
-15. [Not done yet](#15-not-done-yet)
+11. [One channel, both networks (`both` mode)](#11-one-channel-both-networks-both-mode)
+12. [Configuration](#12-configuration)
+13. [Memory and stack](#13-memory-and-stack)
+14. [Measured on the bench](#14-measured-on-the-bench)
+15. [Lessons learned](#15-lessons-learned)
+16. [Not done yet](#16-not-done-yet)
 
 ## 1. One radio, four modes
 
@@ -37,7 +78,7 @@ setting.
 
 | `lora_mode` | the channel | what runs on it | runs on | detail |
 |---|---|---|---|---|
-| `xprs` | XPRS's own: SF7 (SF9 with `[lora] profile = far`), 125 kHz, CR 4/5, preamble 8, sync 0x12; `eu` 869.5, `eu-g1` 868.2, `eu-433` 433.9, `us` 903.9, `au` 917.0 MHz | XPRS, the packet is the frame; beacons included; pace 6 s. The mode the fleet ran before 2026-09-19 and the one the P1-Pro still runs. | any board with a radio | section 7 |
+| `xprs` | XPRS's own: SF7 (SF9 with `[lora] profile = far`), 125 kHz, CR 4/5, preamble 8, sync 0x12; `eu` 869.5, `eu-g1` 868.2, `eu-433` 433.9, `us` 903.9, `au` 917.0 MHz | XPRS, the packet is the frame; beacons included; pace 6 s. The mode the fleet ran before 2026-09-19; today a station is put on it for a firmware update over LoRa, or by its owner. | any board with a radio | section 7 |
 | `meshtastic` (default) | Meshtastic's LongFast: SF11, 250 kHz, CR 4/5, preamble 16, sync 0x2B; `eu` 869.525, `eu-433` 433.875, `us` 906.875, `au` 919.875 MHz | XPRS inside Meshtastic frames, plus the Meshtastic repeater and bridge; only what somebody waits for; pace 10 s | any board with a radio | section 8 |
 | `meshcore` | MeshCore's own, measured off a stock node: SF8, 62.5 kHz, CR 4/5, preamble 16, **sync word 0x12**, `eu` 869.618 MHz (`us` 910.525, `au` 915.8 unverified) | XPRS inside MeshCore frames (a flood-routed `RAW_CUSTOM`, which their repeaters hear but do not relay), plus the MeshCore repeater and bridge; only what somebody waits for; pace 10 s | **PSRAM only** (section 9) | section 9 |
 | `both` | **the operator's own**, and this firmware blesses none: `[both] frequency`, `sf`, `bw_khz` and `sync` are required and have no defaults, because a channel two foreign networks share is whichever one somebody put them on | Meshtastic AND MeshCore at the same time: every frame classified by structure and handed to one engine or to neither, both repeaters, both bridges; XPRS itself in Meshtastic framing; pace 10 s | **PSRAM only** (section 11) | section 11 |
@@ -793,12 +834,49 @@ a station without one would have to lie to be believed.
 
 ### The repeater
 
-A frame not heard before (dedup on from and id, ten minutes), with hops left,
-not ours and not for one of our nodes, and whose `next_hop` is 0 or ours, is
-re-aired with `hop_limit - 1` and our relay byte, after the firmware's CLIENT
-wait: `2 x 8 x slot + random(0, 2^cw) x slot`, the slot 28 ms at LongFast and
-`cw` 3 to 8 from the SNR, so a faint copy goes first. Hearing somebody else
-relay it cancels ours. Frames are relayed whether or not they can be read.
+**Yes, a station repeats plain Meshtastic traffic**, for Meshtastic's users,
+as a stock node on the same channel would. It is `mt_mesh.c` on the ESP32
+boards and the P1-Pro, and `lr_repeat.h` (the same rules, repeat only) on
+the T1000-E. `mt_repeat` switches it, on by default.
+
+A frame is re-aired when all of these hold:
+
+- it was not heard in the last ten minutes (dedup on `from` and `id`, like
+  the firmware's own history);
+- it has hops left (`hop_limit` above 0);
+- it is not ours, and not addressed to one of our nodes (the station or a
+  virtual node: those are the bridge's to answer, not to pass on);
+- its `next_hop` is 0 or names us.
+
+It goes out with `hop_limit - 1` and our relay byte, after the firmware's
+CLIENT wait: `2 x 8 x slot + random(0, 2^cw) x slot`, the slot 28 ms at
+LongFast and `cw` 3 to 8 from the SNR, so a faint copy, which came from
+further away, goes first. Hearing anybody else air it while ours waits
+cancels ours: somebody already did the job.
+
+**Frames are relayed whether or not they can be read**: other channels,
+other keys, direct messages between two Meshtastic users. The station does
+not decrypt what is not for it; it passes the bytes on with only the
+header's hop count and relay byte changed.
+
+**What it is, in Meshtastic's terms.** A node in the CLIENT role: it relays
+by the managed flood and backs off when a better-placed node relays first.
+It does not take the ROUTER or REPEATER role, which always rebroadcast and
+are meant for a node on a high site set up for that. Our NodeInfo carries
+no role, so Meshtastic apps show these stations as clients.
+
+**Its place in the queue.** Own frames (translations, acks, NodeInfos) go
+before relays. A full queue (6 frames, 4 without PSRAM) makes room only by
+dropping an older relay, and a relay not aired within a minute is dropped as
+no longer news. A busy channel or a spent hour moves it a few slots later.
+Each re-air spends the same duty ledger as XPRS.
+
+**What the bench has shown.** A stock Meshtastic node relays our XPRS frames
+intact (2026-09-19, hop 3 to 2). The P1-Pro and the T-Deck X3SEP2 each
+decoded and repeated the other's NodeInfo, and the P1-Pro repeated a stock
+Meshtastic 2.7.26 Heltec's LongFast text (2026-11-25,
+`models/sensecap-p1-pro/README.md`). Section 16 says what has not been
+measured.
 
 ## 9. `meshcore` mode
 
@@ -863,7 +941,15 @@ this bridge has heard. Config is `[meshcore]` (`repeat`, `bridge`,
 `/api/status`, and `serve:meshcore` rides the beacon while that bridge is
 the running one.
 
-The repeater re-airs a flood packet with its own hash appended to the path
+**The repeater. Yes, a station repeats plain MeshCore traffic** too, for MeshCore's users,
+as a stock repeater would: `mc_mesh.c` on a board with PSRAM, `lr_repeat.h`
+(repeat only) on the T1000-E. `mc_repeat` switches it, on by default. A
+flood packet is re-aired when its hash was not seen in the last ten minutes,
+it has made fewer than 8 hops, its path has room for one more hash, and our
+hash is not already on it (the loop check). Like the Meshtastic repeater it
+carries packets it cannot read.
+
+It re-airs a flood packet with its own hash appended to the path
 after MeshCore's own wait, `rand(0..5) * (airtime * 52 / 50) / 2`, and drops
 its copy when somebody else airs the packet first; a direct-routed packet is
 carried only by the node whose hash is at the front of the path, which takes
@@ -1986,13 +2072,16 @@ changing the bridge.
 
 ## 16. Not done yet
 
-- The P1-Pro (nRF52, RadioLib) still runs SF7 and is deaf to the fleet. It
-  needs `begin()` on LongFast, `xlc_aes_encrypt_block()` over CC310 or
-  mbedtls's `aes.c`, and the component by symlink (`library.json` is there).
-- Positions and telemetry cross only one way, Meshtastic to XPRS (section
-  8, "Positions and telemetry"); an XPRS position is not aired on
-  Meshtastic, and MeshCore's adverts' positions and its telemetry do not
-  cross.
+- Telemetry crosses only one way, Meshtastic to XPRS: XPRS readings are not
+  aired on Meshtastic (positions are, section 8, "Positions out"). MeshCore's
+  adverts' positions and its telemetry do not cross at all.
+- **Range through our repeater has not been measured.** The bench shows that
+  a station relays (its counters, and stock nodes decoding its copies), but
+  every node at the bench hears every other directly. Nobody has yet placed
+  two stock nodes out of each other's range with only an XPRS station
+  between them and seen a message cross, on either network.
+- The P1-Pro has no MeshCore mode: its firmware carries the Meshtastic
+  repeater and bridge only.
 - A Meshtastic phone app cannot connect to an XPRS station as its radio:
   that would mean implementing Meshtastic's phone API (the Bluetooth
   service, `FromRadio`/`ToRadio`) on the station.
@@ -2006,9 +2095,11 @@ changing the bridge.
   that build. Section 14 has the arithmetic. Either something comes off that
   board or `LR_MC_SPARE_INTERNAL` is revisited on purpose, and that is a
   decision about what the board is for.
-- Nothing has been tried against a genuinely stock node of either network;
-  there is none at this bench. Both protocols' traffic in section 14 came from
-  our own stations put on the shared channel, which tests the classifier but
-  not the other firmware's behaviour.
+- `both` mode has not been tried against a genuinely stock node of either
+  network. Its traffic in section 14 came from our own stations put on the
+  shared channel, which tests the classifier but not the other firmware's
+  behaviour. (The single-network modes were: a stock Meshtastic 2.7.26 node
+  on 2026-09-19 and 2026-11-25, a stock MeshCore v1.17.1 repeater and
+  companion on 2026-09-20.)
 - In `both` mode Meshtastic positions and telemetry cross as in
   `meshtastic` mode (the same bridge); MeshCore's do not.
