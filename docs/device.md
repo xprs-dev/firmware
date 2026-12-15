@@ -220,6 +220,12 @@ the internal heap's free, lowest and largest block: what sizes a stack.
 `cfg alerts` lists the standing alerts and how many have been given;
 `cfg set alerts open` (or `owner`) is the 11.9 `alerts:` key, applied at
 once.
+`cfg zwipe` empties the station's archive. It was the single key `W`,
+and keys are taken in either case, so any `w` left of a `cfg` line that
+lost its start (`own1`, `wifi_on`, `X1WATT`) wiped a board (2026-12-15).
+What a cable sends while a board boots is kept for the console, never
+thrown away, and an app writes nothing to a restarted board before it
+prints `heap after boot:`, the last line of its boot.
 
 ### Pushing, from the desk
 

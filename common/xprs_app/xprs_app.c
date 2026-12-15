@@ -390,6 +390,7 @@ static volatile int s_logring_w, s_logring_r;
 static volatile uint32_t s_logring_lost;
 static portMUX_TYPE s_logring_mux = portMUX_INITIALIZER_UNLOCKED;
 static vprintf_like_t s_log_orig;
+static TaskHandle_t s_idx_task;         /* raised to 3 once the boot ends */
 static StackType_t *s_console_stack;   /* claimed at boot for the headless UI task */
 static StackType_t *s_ui_stack;        /* claimed at boot for the screen's UI task */
 
@@ -1261,7 +1262,13 @@ static bool s_display_up;   /* the panel and LVGL are alive */
  * aborted in newlib's lock or wedged the UI task into the task watchdog
  * mid-run (web chat conformance suite, 2026-11-06): the emulated board
  * reads no console. The HTTP API is its whole keyboard. */
-static int console_getc(void)
+/* Bytes the boot's splash steps read while looking for 'S', kept for the
+ * console task: thrown away, they cut a cable's `cfg` line in two and its
+ * tail reached the console as single keys. */
+static char s_held_in[64];
+static int  s_held_n, s_held_at;
+
+static int console_raw_getc(void)
 {
 #ifdef XPRS_QEMU
     return EOF;
@@ -1270,12 +1277,21 @@ static int console_getc(void)
 #endif
 }
 
+static int console_getc(void)
+{
+    if (s_held_at < s_held_n) return (unsigned char)s_held_in[s_held_at++];
+    return console_raw_getc();
+}
+
 static void splash_step(const char *what)
 {
     for (int i = 0; i < 8; i++) {
-        int c = console_getc();
+        int c = console_raw_getc();
         if (c <= 0) break;
-        if (c == 'S' || c == 's') xui_framedump();
+        /* A lone S is the screenshot; anything else (an s inside
+         * "cfg set ...") is kept whole for the console. */
+        if (c == 'S' && s_held_n == 0) { xui_framedump(); continue; }
+        if (s_held_n < (int)sizeof s_held_in) s_held_in[s_held_n++] = (char)c;
     }
     ESP_LOGI(TAG, "splash: %s", what);
     xui_splash_status(what);
@@ -13182,6 +13198,14 @@ static void ui_task(void *arg)
                         } else {
                             printf("usage: tap X Y\n");
                         }
+                    } else if (strcmp(cfgline, "cfg zwipe") == 0) {
+                        /* The archive wipe, as a whole line. It was the key
+                         * W, and keys are taken in either case: any w in a
+                         * cable's text that lost its "cfg" (own1, wifi_on,
+                         * X1WATT) emptied the station's archive. */
+                        s_wipe_why = "deleted over the console (cfg zwipe)";
+                        s_wipe_req = true;
+                        printf("zwipe: the archive goes\n");
                     } else if (cfgn >= 3 && strncmp(cfgline, "cfg", 3) == 0 &&
                         !lora_console(cfgline) && !xdiag_console(cfgline) &&
                         !alrt_console(cfgline))
@@ -13203,7 +13227,7 @@ static void ui_task(void *arg)
          * is no way to exercise the composer from a script, and "it works,
          * I pressed the keys myself" is not a test. While a room is open,
          * lower case and space and enter go into the message; the commands
-         * are all upper case (S, U, D, K, W) and stay reachable. */
+         * are all upper case (S, U, D, K) and stay reachable. */
         /* The WiFi password, the same way: while it is being typed every
          * printable key is the password's (capitals included), and only
          * Ctrl-S (0x13) is still a screenshot. Esc steps back. */
@@ -13282,11 +13306,6 @@ static void ui_task(void *arg)
             settings_ok(s_sel[6]);
             force = true;
         }
-        if (ch == 'W') {                    /* scripted archive wipe */
-            s_wipe_why = "deleted over the console (W)";
-            s_wipe_req = true;
-        }
-
         uint64_t now_us = esp_timer_get_time();
         if (s_rotate && now_us >= s_rotate_next_us) {
             s_rotate_next_us = now_us + 30000000ULL;
@@ -13575,7 +13594,11 @@ void xapp_run(const xapp_board_t *board)
      * silent pdFAIL becomes a station that answers 404 to everything. The
      * task mounts its own storage; its radio sends no-op until the bearers
      * are up. */
-    if (xTaskCreatePinnedToCore(idx_task, "idx", 8192, NULL, 3, NULL,
+    /* At the boot's own priority until the boot ends (heap_mark "after
+     * boot" raises it to 3): on one core, an index loading a full store at
+     * 3 held app_main (1) off the CPU, and an ESP32-C3 archiver took 143 s
+     * to reach its console task and its WiFi (X3SQS6, 0.7.11). */
+    if (xTaskCreatePinnedToCore(idx_task, "idx", 8192, NULL, 1, &s_idx_task,
                                 XPRS_WORK_CORE) != pdPASS)
         ESP_LOGE(TAG, "archiver task failed to start -- nothing will be kept");
 
@@ -14180,5 +14203,6 @@ void xapp_run(const xapp_board_t *board)
     xh_set(XH_INDEX, s_index != NULL || s_idx_none ||
                !xcfg_get_bool("index_on", true));
     xh_heap_floor(heap_floor());
+    if (s_idx_task) vTaskPrioritySet(s_idx_task, 3);
     heap_mark("after boot");
 }

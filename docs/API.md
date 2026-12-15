@@ -389,19 +389,10 @@ the same with `t:result` (202 accepted, 206 progress at most once a minute,
 429 waiting for airtime, 200 the target took it, 4xx/5xx why not).
 
 
-## OTA Firmware Update (KV4P only)
+## OTA firmware status (KV4P only)
 
-Over-the-air firmware updates via HTTP. The device uses a dual OTA partition scheme (A/B) — new firmware is written to the inactive slot, validated, then the device reboots into it.
-
-**Note:** The first flash after enabling OTA must be via USB (partition table change). After that, all updates can be done over HTTP.
-
-### `GET /ota`
-
-Firmware update web page with file picker, upload progress bar, and reboot polling.
-
-**Response:** HTML page.
-
----
+Which slot runs and what it holds. Read-only: nothing is written to this
+board over HTTP.
 
 ### `GET /api/ota/status`
 
@@ -429,41 +420,13 @@ curl http://192.168.1.94/api/ota/status
 
 ---
 
-### `POST /api/ota`
+### `POST /api/ota` (removed)
 
-Upload a firmware binary to flash. The binary is streamed in chunks, written to the inactive OTA partition, validated, and then the device reboots.
-
-**Content-Type:** `application/octet-stream`
-
-**Body:** Raw firmware `.bin` file.
-
-**Response (success):**
-```json
-{"ok": true}
-```
-Device reboots ~500ms after sending the response.
-
-**Error Responses:**
-```json
-{"error": "No OTA partition available"}
-{"error": "Firmware too large for partition"}
-{"error": "Invalid firmware image"}
-{"error": "Flash write failed"}
-{"error": "Validation failed: <reason>"}
-```
-
-**Examples:**
-```bash
-# Upload via curl
-curl -X POST http://192.168.1.94/api/ota \
-  -H "Content-Type: application/octet-stream" \
-  --data-binary @esp32/firmware/xprs-KV4P-HT.bin
-
-# Upload via web browser
-# Navigate to http://192.168.1.94/ota
-```
-
-**Partition size limit:** ~1.9MB (1,966,080 bytes). Current firmware is ~1.6MB.
+There is no firmware upload over HTTP. The old one wrote any image anybody
+on the LAN sent, with no signature and no owner (2026-12-15). Stations are
+updated with signed images from their publisher's folder
+(docs/update-carriers.md) or over the USB cable; the legacy KV4P build over
+its cable only.
 
 ---
 
