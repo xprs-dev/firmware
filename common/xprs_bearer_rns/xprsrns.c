@@ -105,10 +105,23 @@ static int     s_ann_gap_s;
 static int64_t s_last_ann_us;           /* 0: nothing announced yet */
 static int64_t s_hello_due_us;
 
+/* A new connection is a hub that may know nothing of us: it restarted, or
+ * we came back through another one. The hourly pacing kept the hello of a
+ * reconnect back for the rest of the hour, so a hub that restarted forgot
+ * the station's path and nobody could link to it for up to an hour
+ * (X3K9Y4, 2026-12-19: hub1 restarted two minutes after boot, the board
+ * reconnected at once and stayed unreachable through xprs.dev/in). A fresh
+ * connection may announce again once RECONNECT_ANN_S has passed since the
+ * last one, so a flapping link still cannot spend a rationed hub's budget. */
+enum { RECONNECT_ANN_S = 180 };
+static bool    s_fresh_conn;            /* connected since the last hello */
+
 static bool ann_slot_free(void)
 {
     if (s_ann_gap_s <= 0 || s_last_ann_us == 0) return true;
-    return esp_timer_get_time() - s_last_ann_us >= (int64_t)s_ann_gap_s * 1000000;
+    int64_t since = esp_timer_get_time() - s_last_ann_us;
+    if (s_fresh_conn && since >= (int64_t)RECONNECT_ANN_S * 1000000) return true;
+    return since >= (int64_t)s_ann_gap_s * 1000000;
 }
 
 static bool host_is_private(const char *h)
@@ -422,7 +435,7 @@ static void hello_air(void)
                                (const uint8_t *)hello, (size_t)hn,
                                (uint64_t)time(NULL), pkt, RNS_MTU + 64);
     bool ok = n > 0 && rns_tcp_send(pkt, (size_t)n);
-    if (ok) s_last_ann_us = esp_timer_get_time();
+    if (ok) { s_last_ann_us = esp_timer_get_time(); s_fresh_conn = false; }
     xSemaphoreGive(s_tx_lock);
     if (n > 0) ESP_LOGI(TAG, "hello announce: %dB (%s), sent=%d", n,
                         s_hello_len > 0 ? "with identity" : "TAG ONLY -- "
@@ -722,6 +735,7 @@ static void on_frame(const uint8_t *frame, size_t len, void *ctx)
          */
         s_hello_due = true;
         s_hello_due_us = esp_timer_get_time();
+        s_fresh_conn = true;
     }
     /* On a rationed hub the hello is also the hourly refresh: it is what
      * keeps this destination's path alive at the hub and tells the clients
