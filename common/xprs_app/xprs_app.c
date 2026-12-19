@@ -7886,7 +7886,7 @@ static void ui_render(void)
                      "Keep every packet heard, answer cmd:history, hold "
                      "mail. Storage not mounted. %s toggles.", ok_key());
         }
-        SROW("Archiver", xcfg_get_bool("index_on", true) ? "On" : "Off", idet);
+        SROW("Archive", xcfg_get_bool("index_on", true) ? "On" : "Off", idet);
         char det[160];
         if (xcfg_share_running())
             snprintf(det, sizeof det,
@@ -9263,7 +9263,7 @@ static int zapi_store(const char *zd, int step, xz_t *z, char *m, int mcap)
             return 202;
         }
         if ((want_limit || want_clear) && !st) {
-            snprintf(m, mcap, "the archiver is off here");
+            snprintf(m, mcap, "the archive is off here");
             return 501;
         }
         if (want_limit) {
@@ -11630,7 +11630,7 @@ no_announce:
                                    s_askq[r].bearer);
             } else {
                 idx_refuse_history(s_askq[r].wire, s_askq[r].len,
-                                   s_askq[r].bearer, "archiver unavailable");
+                                   s_askq[r].bearer, "archive unavailable");
             }
             s_askq_r = (uint8_t)((r + 1) % ASKQ_MAX);
             s_askq_n--;
