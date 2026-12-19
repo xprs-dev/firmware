@@ -61,15 +61,21 @@ and asks nobody for anything:
   before, betas carried a `-beta.N` suffix). A stable release is published
   on both channels, so a station following beta gets it too. The same chain
   runs on a bench as `tools/build-published.sh`.
-- **Every app** (`FirmwareMirrorService`, on by default, six-hourly) reads
-  that document, believes only what verifies against the publisher's key,
+- **Every app and every server** (`FirmwareMirrorService`, in the core
+  since 2026-12-19, on by default, at start and six-hourly) reads that
+  document, believes only what verifies against the publisher's key,
   downloads and verifies the images, keeps the newest set, serves them by
-  digest over Reticulum and Bluetooth, re-airs the signed descriptions
-  verbatim and deposits them with its archives.
+  digest over Reticulum and Bluetooth, re-airs the signed descriptions with
+  its own name added to `via:` (outside the signature) and deposits them
+  with its archives. Before, only the apps mirrored, and they re-aired with
+  no `via:`: X3K9Y4 heard 0.7.14 from TANK2 on the LAN and asked only the
+  publisher X1WATT (off) and the Pi archive (description, no image), so it
+  never updated.
 - **Every published station** pins the publisher's key on first boot and,
   with `fwauto` on by default, asks its archives for the publisher's
   folder, fetches a newer image for its board over a Reticulum link and
-  resource, and installs it under 11.8 (`common/xprs_fwfetch`). A station
+  resource (holders asked in order: the publisher, up to three stations in
+  the description's `via:`, the archive that replayed it, any archive), and installs it under 11.8 (`common/xprs_fwfetch`). A station
   with a microSD lands the image on the card first (`/idx/fw/<board>-
   <version>.bin`), checks the digest there and only then copies it into the
   OTA slot; the copy stays on the card, the folder's member by its digest,

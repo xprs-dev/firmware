@@ -39,7 +39,7 @@ static bool send_to(const char *call, const char *w, int len)
 { snprintf(sent_to, sizeof sent_to, "%s", call); memcpy(sent_wire, w, (size_t)len); sent_wire[len] = 0; sent_n++; return true; }
 static bool route(const char *call, uint8_t dest[16], uint8_t pub[64], uint8_t hop[16], bool *have)
 {
-    if (strcmp(call, "X3ARC1") != 0) return false;
+    if (strcmp(call, "X3ARC1") != 0 && strcmp(call, "X1MIRR") != 0) return false;
     if (dest) memset(dest, 0xAB, 16);
     if (pub) for (int i = 0; i < 64; i++) pub[i] = (uint8_t)i;
     if (hop) memset(hop, 0, 16);
@@ -176,6 +176,25 @@ int main(void)
         /* The holder never links: the errand fails and says so. */
         now_s += 5; xfw_poll(); for (int k = 0; k < 4; k++) { now_s += 21; xfw_poll(); }
         CHECK(err_failed == 1 && !xfw_errand_active(), "the errand ended and told its asker (%s)", err_why);
+    }
+
+    /* A mirror re-airs the publisher's description with its name in via:
+     * (the app and the server, core firmware_mirror.dart): the image is
+     * asked of the mirror before any archive, and a refusal there moves on
+     * to the archive. Ourselves in via: is never a holder. */
+    {
+        enabled = true; now_s += 7 * 3600; xfw_poll();
+        int before = sent_n;
+        n = snprintf(w, sizeof w, "t:file f:%s ts:2026-10-25_14:00:00 file:%064x size:1460300 name:tdeck-0.5.4.bin tag:stable",
+                     pub_call, 0x22);
+        n = xprsid_sign(w, n, sizeof w, publisher_priv);
+        n += snprintf(w + n, sizeof w - (size_t)n, " via:X1MIRR,X3SEP2");
+        feed(w, n);
+        CHECK(sent_n == before + 1 && strcmp(sent_to, "X1MIRR") == 0 && strstr(sent_wire, "cmd:file"),
+              "the mirror in via: is asked first: to %s, %s", sent_to, sent_wire);
+        CHECK(xprs_parse(sent_wire, (int)strlen(sent_wire), &ask), "parse"); xprs_id(&ask, id);
+        n = snprintf(w, sizeof w, "t:result f:X1MIRR d:X3SEP2 ts:2026-10-25_14:00:01 r:%s code:404", id); feed(w, n);
+        CHECK(sent_n == before + 2 && strcmp(sent_to, "X3ARC1") == 0, "then the archive: to %s (%s)", sent_to, last_said);
     }
 
     printf("xfw host tests: %s (%d failed)\n", fails ? "FAIL" : "ok", fails);

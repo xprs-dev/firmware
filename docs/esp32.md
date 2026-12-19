@@ -2780,10 +2780,28 @@ streams the resource into the OTA slot, then installs under 11.8's rollback.
 Nothing is configured: a published image pins the project's publisher key
 (`common/xprs_ota/fw_publisher.h`) on first boot, `fwauto` defaults to on and
 `fwchan` to `stable`. An operator may pin another key (`cfg set fwkey`), pick
-`beta`, or switch it off. The holders are the XPRS apps around the station,
-which keep every release automatically (the app's FirmwareMirrorService) and
-deposit the publisher's descriptions with their archives, so the archive a
-station asks has the answer and the bytes.
+`beta`, or switch it off. The holders are the XPRS apps and servers around
+the station, which keep every release automatically (the core's
+FirmwareMirrorService, run by the app and the server alike) and deposit the
+publisher's descriptions with their archives. A holder re-airs a
+description with its own name in `via:`, and the fetcher asks, in order,
+the publisher, up to three stations from that `via:`, the archive that
+replayed it and any archive (`holder_at`, `XFW_HOLDERS`).
+
+Two things that kept a C3 from updating on 2026-12-19, both worth knowing
+when a board says `nobody addressable yet` or `nobody else to fetch`:
+
+- **The hub must pass unstamped traffic.** A board stamps neither its
+  announces nor its path requests. rns.wisco.network runs Python RNS 1.6.2,
+  which drops both, so a board whose only hubs were wisco and sydney was
+  connected and never findable: xprs.dev/in/<call> said no archive could be
+  reached and fwfetch found nobody. `XRNS_DEFAULT_HUBS` has hub1.xprs.dev
+  first since 0.7.14; boards on older images need `cfg set rns_hub` or a
+  local update.
+- **Holding the description is not holding the image.** The archives kept
+  the publisher's `t:file` lines and answered `404 m:try X1WATT`, which the
+  fetcher does not follow; the phone that held the bytes re-aired without
+  `via:`, so nothing named it.
 
 Watching it: `/api/status` carries `fwfetch` (publisher, channel, the best
 image seen, the state of a fetch, counters) and `/api/log` shows `fwfetch:`

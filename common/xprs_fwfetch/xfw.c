@@ -38,12 +38,23 @@ static char s_pub_call[XPRS_CALL_LEN_MAX];
 static uint8_t s_key[32];
 static bool s_have_key;
 
+#define XFW_VIA_MAX 3                    /* holders kept from via: */
+/* Who is asked, in order: the publisher, the via: holders, the station
+ * that replayed it, any archive (holder_at). */
+#define XFW_HOLDERS (2 + XFW_VIA_MAX + 1)
+
 /* What the publisher said: the newest image for this board and channel. */
 static struct {
     bool used;
     xfolder_entry_t e;
     xfolder_image_t img;
     char from[XPRS_CALL_LEN_MAX];       /* who replayed it: a holder */
+    /* The stations that aired it, from its `via:` (4.9, outside the
+     * signature): a mirror re-airs the publisher's description with its
+     * own name there, so these are the ones that hold the bytes. A phone
+     * or a server that mirrors the firmware is found this way; the
+     * archives keep the description but often not the image. */
+    char via[XFW_VIA_MAX][XPRS_CALL_LEN_MAX];
 } s_best;
 
 /* An errand for another station (xfw_errand): a digest, and where its bytes go. */
@@ -217,6 +228,33 @@ static void note_failed(const uint8_t sha[32], uint32_t now)
     s_failed[k].at_s = now;
 }
 
+/* Add the stations in [p]'s `via:` to the image's holders, first hop
+ * first (the mirror that put it on the air), skipping ourselves, names
+ * already listed and what does not fit. */
+static void note_via(const xprs_t *p)
+{
+    int n = 0;
+    const char *v = xprs_get(p, "via", &n);
+    while (v && n > 0) {
+        int k = 0;
+        while (k < n && v[k] != ',') k++;
+        char c[XPRS_CALL_LEN_MAX];
+        if (k > 0 && k < (int)sizeof c) {
+            memcpy(c, v, (size_t)k);
+            c[k] = 0;
+            bool skip = (s_cfg.self && same_call(c, s_cfg.self)) || same_call(c, s_pub_call);
+            int free_at = -1;
+            for (int i = 0; i < XFW_VIA_MAX && !skip; i++) {
+                if (!s_best.via[i][0]) { if (free_at < 0) free_at = i; }
+                else if (same_call(s_best.via[i], c)) skip = true;
+            }
+            if (!skip && free_at >= 0) snprintf(s_best.via[free_at], sizeof s_best.via[free_at], "%s", c);
+        }
+        v += k; n -= k;
+        if (n > 0) { v++; n--; }
+    }
+}
+
 /* A description from the publisher: is it a better image for us? */
 static void consider(const xprs_t *p, const char *from, uint32_t now)
 {
@@ -229,10 +267,12 @@ static void consider(const xprs_t *p, const char *from, uint32_t now)
         if (memcmp(e.sha, s_err.sha, 32) != 0) return;
         xfolder_image_t img;
         if (!xfolder_image_of(e.name, &img)) return;
+        if (!s_best.used || memcmp(s_best.e.sha, e.sha, 32) != 0) memset(s_best.via, 0, sizeof s_best.via);
         s_best.used = true;
         s_best.e = e;
         s_best.img = img;
         snprintf(s_best.from, sizeof s_best.from, "%s", from ? from : "");
+        note_via(p);
         s_retry_s = 0;
         say("fwfetch: errand: %s %s found (%u bytes)", img.board, img.version, (unsigned)e.size);
         return;
@@ -245,11 +285,15 @@ static void consider(const xprs_t *p, const char *from, uint32_t now)
     const char *running = s_cfg.running_version ? s_cfg.running_version() : "";
     if (!xfolder_newer_for(&e, s_cfg.board, running, &img)) return;
     if (failed_recently(e.sha, now)) return;
+    /* The same image heard again from another mirror: one more holder. */
+    if (s_best.used && memcmp(s_best.e.sha, e.sha, 32) == 0) { note_via(p); return; }
     if (s_best.used && xfolder_version_cmp(img.version, s_best.img.version) <= 0) return;
+    memset(s_best.via, 0, sizeof s_best.via);
     s_best.used = true;
     s_best.e = e;
     s_best.img = img;
     snprintf(s_best.from, sizeof s_best.from, "%s", from ? from : "");
+    note_via(p);
     say("fwfetch: %s %s is published (%u bytes), running %s",
         img.board, img.version, (unsigned)e.size, running);
 }
@@ -374,16 +418,20 @@ static bool ask_publisher(void)
 
 /* Who to ask for the bytes, in order: the publisher itself when it can be
  * addressed (whoever published the folder holds its files, 12.9.2), then
- * the archiver that replayed the description, then any archiver. One try
- * each; a refusal moves to the next, so an archiver that keeps the
- * description but not the image does not end the fetch. */
+ * the stations that aired the description (its `via:`: a phone, desktop
+ * or server mirroring the firmware), then the archiver that replayed it,
+ * then any archiver. One try each; a refusal moves to the next, so an
+ * archiver that keeps the description but not the image does not end the
+ * fetch. Before the via: holders (2026-12-19) a board heard the release
+ * from the phone next to it and could not name that phone as a holder. */
 static bool holder_at(int i, char *out, size_t cap)
 {
     const char *c = NULL;
     char arch[XPRS_CALL_LEN_MAX];
     if (i == 0) c = s_pub_call;
-    else if (i == 1) c = s_best.from[0] ? s_best.from : NULL;
-    else if (i == 2 && s_cfg.pick_archiver && s_cfg.pick_archiver(arch, sizeof arch)) c = arch;
+    else if (i <= XFW_VIA_MAX) c = s_best.via[i - 1][0] ? s_best.via[i - 1] : NULL;
+    else if (i == XFW_VIA_MAX + 1) c = s_best.from[0] ? s_best.from : NULL;
+    else if (i == XFW_VIA_MAX + 2 && s_cfg.pick_archiver && s_cfg.pick_archiver(arch, sizeof arch)) c = arch;
     if (!c || !c[0]) return false;
     /* The same station twice in the list is tried once. */
     for (int k = 0; k < i; k++) {
@@ -402,7 +450,7 @@ static void start_fetch(uint32_t now)
 {
     char hbuf[XPRS_CALL_LEN_MAX];
     const char *holder = NULL;
-    while (s_try < 3) {
+    while (s_try < XFW_HOLDERS) {
         if (holder_at(s_try, hbuf, sizeof hbuf)) { holder = hbuf; break; }
         s_try++;
     }
@@ -512,7 +560,7 @@ static void on_result(const xprs_t *p, uint32_t now)
     say("fwfetch: %s answered cmd:file with %d%s%.40s", s_f.holder, c, m[0] ? " " : "", m);
     reset_fetch(NULL);
     s_try++;
-    if (s_try < 3) { start_fetch(now); return; }
+    if (s_try < XFW_HOLDERS) { start_fetch(now); return; }
     s_try = 0;
     fetch_failed("every holder refused", now);
 }
@@ -647,7 +695,7 @@ void xfw_poll(void)
         if (now - s_f.at_s > CMD_WAIT_S) {
             say("fwfetch: %s did not answer cmd:file", s_f.holder);
             reset_fetch(NULL);
-            if (++s_try < 3) start_fetch(now);
+            if (++s_try < XFW_HOLDERS) start_fetch(now);
             else { s_try = 0; fetch_failed("no answer to cmd:file", now); }
         }
         break;
@@ -687,7 +735,7 @@ void xfw_poll(void)
             say("fwfetch: nothing from %s for %us at %u bytes; starting over",
                 s_f.holder, (unsigned)DEAD_S, (unsigned)s_f.got);
             reset_fetch(NULL);
-            if (++s_try < 3) start_fetch(now);
+            if (++s_try < XFW_HOLDERS) start_fetch(now);
             else { s_try = 0; fetch_failed("the holder stopped answering", now); }
             break;
         }
