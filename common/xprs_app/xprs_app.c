@@ -4447,6 +4447,10 @@ static int  pwr_ap_clients(void);        /* with the power policy, below */
  * about 22 (ESP-NOW on, 2026-09-11). The gauge's saving still wins when the
  * cell is draining.
  */
+/* Under this much free heap, Bluetooth steps back while WiFi serves anybody
+ * (ble_duty_apply, ble_back_for_visitor). */
+#define BLE_HEAP_FLOOR (8 * 1024)
+
 static void ble_duty_apply(void)
 {
     /* The short window whenever WiFi has somebody to serve: a link to the
@@ -4476,9 +4480,19 @@ static void ble_duty_apply(void)
          * back, and only a restart ended it (C3, 2026-12-19, twice). So with
          * a phone on the hotspot Bluetooth comes back only if WiFi keeps
          * BLE_WIFI_ROOM after it (its cost measured at each step back), and
-         * if the heap still falls under BLE_WIFI_FLOOR it steps back again. */
+         * if the heap still falls under BLE_HEAP_FLOOR it steps back again.
+         *
+         * The floor holds for WiFi's link to a router too, without the
+         * room rule. A C3 on a home router brought Bluetooth back with 49 KB
+         * free, kept 21 KB, and the LAN burst after a server's restart (the
+         * archivers' replays, WiFi's receive buffers 20 -> 35 KB) took it to
+         * 676 bytes, allocations failing (2026-12-19, heap by task). Stepping
+         * back hands 28 KB to WiFi at once; it comes back a minute later at
+         * the earliest. No room rule here: with ~42 KB free on a router, it
+         * would keep Bluetooth, the station's way to the people nearby, off
+         * for good. */
         enum { BLE_BACK_QUIET_MS = 60000, BLE_BACK_RETRY_S = 30,
-               BLE_WIFI_ROOM = 16 * 1024, BLE_WIFI_FLOOR = 8 * 1024,
+               BLE_WIFI_ROOM = 16 * 1024,
                BLE_COST_DEFAULT = 28 * 1024 };
         static bool s_back;
         static uint32_t s_back_tried_s;
@@ -4486,7 +4500,9 @@ static void ble_duty_apply(void)
         uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
         size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
         bool guests = pwr_ap_clients() > 0;
-        bool starved = guests && free_now < BLE_WIFI_FLOOR;
+        bool serving = guests || s_ip_str[0];
+        bool starved = serving && free_now < BLE_HEAP_FLOOR;
+        static uint32_t s_starved_s;    /* when it last stepped back for want of heap */
         if (xprs_wifi_is_busy() || starved) {
             if (!s_back) {
                 s_back = xprsble_step_back(true);
@@ -4494,14 +4510,17 @@ static void ble_duty_apply(void)
                     size_t after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
                     if (after > free_now) s_ble_cost = after - free_now;
                     s_back_tried_s = now_s;
-                    if (starved)
-                        ESP_LOGW(TAG, "Bluetooth stepped back: %u B left for the "
-                                      "hotspot's guests, %u B now",
+                    if (starved) {
+                        s_starved_s = now_s;
+                        ESP_LOGW(TAG, "Bluetooth stepped back: %u B left for "
+                                      "WiFi, %u B now",
                                  (unsigned)free_now, (unsigned)after);
+                    }
                 }
             }
         } else if (s_back && xprs_wifi_busy_since_ms() > BLE_BACK_QUIET_MS &&
-                   (!s_back_tried_s || now_s - s_back_tried_s >= BLE_BACK_RETRY_S)) {
+                   (!s_back_tried_s || now_s - s_back_tried_s >= BLE_BACK_RETRY_S) &&
+                   (!s_starved_s || now_s - s_starved_s >= BLE_BACK_QUIET_MS / 1000)) {
             s_back_tried_s = now_s;
             if (guests && free_now < s_ble_cost + BLE_WIFI_ROOM) {
                 /* Said once per stay, not every half minute. */
@@ -10832,7 +10851,11 @@ static void ble_back_for_visitor(void)
 {
     static uint32_t s_back_look_ms;
     uint32_t ms = (uint32_t)(esp_timer_get_time() / 1000);
-    if (xprs_wifi_is_busy() && ms - s_back_look_ms >= 1000) {
+    /* And at once when the heap is under Bluetooth's floor (ble_duty_apply):
+     * a LAN burst took a C3 from 6.8 KB to 676 bytes in three seconds. */
+    bool short_of_heap = xprsble_is_active() &&
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < BLE_HEAP_FLOOR;
+    if (short_of_heap || (xprs_wifi_is_busy() && ms - s_back_look_ms >= 1000)) {
         s_back_look_ms = ms;
         ble_duty_apply();
     }
