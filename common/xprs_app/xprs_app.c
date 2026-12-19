@@ -12387,9 +12387,13 @@ static bool api_send_wire(const char *wire, int len, const char *bearer,
         /* 12.8.3 step 1 for a visitor this station serves: a message, a
          * receipt or a file description to one station (not a group) is
          * parked for the deposit (vdep_tick); presence and live
-         * negotiation are not (step 2). */
+         * negotiation are not (step 2). The deposit rides Reticulum, so
+         * only a packet whose scope admits the internet: scope:local is
+         * never held and scope:regional never goes to an archive reached
+         * over the internet (9.11.1, 12.8.3 step 2). */
         char from[XPRS_CALL_LEN] = "", dst[XPRS_CALL_LEN] = "";
-        if ((strcmp(type, "message") == 0 || strcmp(type, "receipt") == 0 ||
+        if (xprs_reach_admits(xprs_scope_reach_wire(wire, len), XPRS_REACH_GLOBAL) &&
+            (strcmp(type, "message") == 0 || strcmp(type, "receipt") == 0 ||
              strcmp(type, "file") == 0) &&
             xprs_get_str(&p, "d", dst, sizeof dst) && dst[0] && dst[0] != '#' &&
             !(dst[0] == 'X' && dst[1] == '5') &&
