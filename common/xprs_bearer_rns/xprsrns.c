@@ -8,6 +8,7 @@
 #include "xprs_wifi_busy.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -1240,6 +1241,10 @@ void xprsrns_feed(const uint8_t *frame, size_t len)
  * station off Reticulum. */
 #define XRNS_DEFAULT_HUBS "rns.wisco.network:4242,sydney.reticulum.au:4242"
 
+/* Set up and waiting for an address (xprsrns_net_up). */
+static bool s_armed;
+static char s_hub_first[104];
+
 void xprsrns_init(xprsrns_wire_cb_t cb)
 {
     const char *hub = xcfg_get("rns_hub", "");
@@ -1257,8 +1262,6 @@ void xprsrns_init(xprsrns_wire_cb_t cb)
         return;
     }
     if (!xprsrns_setup(cb)) return;
-    if (!s_peers) s_peers = xprs_big_calloc(XRNS_PEERS, sizeof *s_peers);
-    if (!s_peers) { ESP_LOGE(TAG, "peer table: no memory"); return; }
 
     /* "host[:port][,host[:port]...]": tried in turn. */
     char list[192];
@@ -1283,13 +1286,30 @@ void xprsrns_init(xprsrns_wire_cb_t cb)
 
     rns_tcp_set_rx_cb(on_frame, NULL);
     rns_tcp_set_idle_cb(later_drain, NULL);
+    snprintf(s_hub_first, sizeof s_hub_first, "%s:%u", host, (unsigned)port);
+    s_armed = true;
+    ESP_LOGI(TAG, "ready for %s: starts when this station has an address", s_hub_first);
+}
+
+/* The hub task, its peer table and its socket cost about 13 KB of internal
+ * RAM, and they can do nothing before this station has an address: a C3
+ * with no WiFi set kept them from boot, redialling a hub it had no route
+ * to, and its heap fell to 3.4 KB under the hotspot (2026-12-19; 17.6 KB
+ * free with them, 30.6 KB without). So they are claimed on the first
+ * address, and kept from then on. */
+void xprsrns_net_up(void)
+{
+    if (!s_armed || s_ready) return;
+    if (!s_peers) s_peers = xprs_big_calloc(XRNS_PEERS, sizeof *s_peers);
+    if (!s_peers) { ESP_LOGE(TAG, "peer table: no memory; again at the next address"); return; }
     if (rns_tcp_start(NULL, 0) != ESP_OK) {
-        ESP_LOGE(TAG, "uplink did not start");
+        ESP_LOGE(TAG, "uplink did not start (largest block %u); again at the next address",
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         return;
     }
     s_ready = true;
-    ESP_LOGI(TAG, "up: uplink %s:%u, dest %02x%02x%02x%02x.., announces: %s %ds",
-             host, (unsigned)port,
+    ESP_LOGI(TAG, "up: uplink %s, dest %02x%02x%02x%02x.., announces: %s %ds",
+             s_hub_first,
              s_wapp_dest[0], s_wapp_dest[1], s_wapp_dest[2], s_wapp_dest[3],
              s_ann_gap_s > 0 ? "hello only, every" : "every wire, gap",
              s_ann_gap_s);

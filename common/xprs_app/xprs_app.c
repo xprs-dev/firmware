@@ -1812,6 +1812,7 @@ static XPRS_PSRAM_BSS char s_wset_ssid[33];
  * until it has actually worked. */
 static XPRS_PSRAM_BSS struct { char ssid[33]; char pass[64]; bool valid; } s_wcand;
 static volatile bool s_wk_gotip;       /* set by the event handler */
+static volatile bool s_net_up;         /* an address, for rns_net_up: set by the event handlers */
 static bool s_wk_inet_noted;
 static uint32_t s_wk_noinet_since;     /* ms; 0 while the internet answers */
 static uint32_t s_wk_next_ms;          /* no rotation before this */
@@ -4382,17 +4383,54 @@ static void ble_duty_apply(void)
      * back is tried again every BLE_BACK_RETRY_S. */
     {
         /* A minute: the page polls every 15 s, and every restart is a risk
-         * (xprsble_step_back), so a visit is one step back, not one a poll. */
-        enum { BLE_BACK_QUIET_MS = 60000, BLE_BACK_RETRY_S = 30 };
+         * (xprsble_step_back), so a visit is one step back, not one a poll.
+         *
+         * A phone still on the hotspot is somebody WiFi serves even between
+         * requests. Bluetooth came back a minute after the last one, took
+         * 28 KB, left 4 KB with a largest block of 1.5 KB, and the hotspot
+         * could not send the phone its DHCP answer: it joined and left every
+         * 18 s, never made a request again, so nothing ever sent Bluetooth
+         * back, and only a restart ended it (C3, 2026-12-19, twice). So with
+         * a phone on the hotspot Bluetooth comes back only if WiFi keeps
+         * BLE_WIFI_ROOM after it (its cost measured at each step back), and
+         * if the heap still falls under BLE_WIFI_FLOOR it steps back again. */
+        enum { BLE_BACK_QUIET_MS = 60000, BLE_BACK_RETRY_S = 30,
+               BLE_WIFI_ROOM = 16 * 1024, BLE_WIFI_FLOOR = 8 * 1024,
+               BLE_COST_DEFAULT = 28 * 1024 };
         static bool s_back;
         static uint32_t s_back_tried_s;
+        static size_t s_ble_cost = BLE_COST_DEFAULT;
         uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
-        if (xprs_wifi_is_busy()) {
-            if (!s_back) s_back = xprsble_step_back(true);
+        size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        bool guests = pwr_ap_clients() > 0;
+        bool starved = guests && free_now < BLE_WIFI_FLOOR;
+        if (xprs_wifi_is_busy() || starved) {
+            if (!s_back) {
+                s_back = xprsble_step_back(true);
+                if (s_back) {
+                    size_t after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+                    if (after > free_now) s_ble_cost = after - free_now;
+                    s_back_tried_s = now_s;
+                    if (starved)
+                        ESP_LOGW(TAG, "Bluetooth stepped back: %u B left for the "
+                                      "hotspot's guests, %u B now",
+                                 (unsigned)free_now, (unsigned)after);
+                }
+            }
         } else if (s_back && xprs_wifi_busy_since_ms() > BLE_BACK_QUIET_MS &&
                    (!s_back_tried_s || now_s - s_back_tried_s >= BLE_BACK_RETRY_S)) {
             s_back_tried_s = now_s;
-            if (xprsble_step_back(false)) { s_back = false; s_back_tried_s = 0; }
+            if (guests && free_now < s_ble_cost + BLE_WIFI_ROOM) {
+                /* Said once per stay, not every half minute. */
+                static uint32_t s_said_s;
+                if (!s_said_s || now_s - s_said_s >= 600) {
+                    s_said_s = now_s;
+                    ESP_LOGI(TAG, "Bluetooth waits while a phone is on the hotspot: "
+                                  "%u B free, it needs %u and WiFi keeps %u",
+                             (unsigned)free_now, (unsigned)s_ble_cost,
+                             (unsigned)BLE_WIFI_ROOM);
+                }
+            } else if (xprsble_step_back(false)) { s_back = false; s_back_tried_s = 0; }
             else ESP_LOGW(TAG, "Bluetooth did not come back after WiFi; again in %d s",
                           BLE_BACK_RETRY_S);
         }
@@ -6034,6 +6072,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id,
         snprintf(s_ip_str, sizeof s_ip_str, IPSTR, IP2STR(&e->ip_info.ip));
         if (s_wjoin.active) s_wjoin.got_ip = true;
         s_wk_gotip = true;
+        s_net_up = true;
         /* The public rooms' moderators are read from xprs.dev when it may
          * be in reach, which is now (XPRS.md 10.10.3). */
         xapi_wc_net_up();
@@ -6455,8 +6494,27 @@ static bool wk_rotate(bool want_inet, const char *because)
 }
 
 /* On idx_task, every pass. */
+/* The Reticulum uplink and the visitor API on links to it (spec/API-HTTP.md,
+ * "The same API over a Reticulum link": a browser reaches this station
+ * through a gateway at https://xprs.dev/in/<callsign>), started at the first
+ * address rather than at boot: before one they reach nobody and held about
+ * 13 KB of the heap (xprsrns_net_up). Each API call is made to our own httpd
+ * over the loopback, so only where that runs. */
+static void rns_net_up(void)
+{
+    static bool s_api_on;
+    if (!s_net_up) return;
+    s_net_up = false;
+    xprsrns_net_up();
+    if (!s_api_on && xprs_api_httpd() && !xcfg_long_range()) {
+        xapi_rns_start();
+        s_api_on = true;
+    }
+}
+
 static void wk_tick(void)
 {
+    rns_net_up();
     uint32_t now = now_ms();
     wscan_tick(now);
 
@@ -6579,6 +6637,7 @@ static void qemu_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data
     ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
     snprintf(s_ip_str, sizeof s_ip_str, IPSTR, IP2STR(&e->ip_info.ip));
     ESP_LOGI(TAG, "QEMU ethernet up, ip %s", s_ip_str);
+    s_net_up = true;            /* the Reticulum uplink, from wk_tick */
     xapi_wc_net_up();           /* as the WiFi branch does (10.10.3) */
 }
 
@@ -10726,6 +10785,23 @@ static void fw_fetch_start(void)
     xfw_start(&cfg);
 }
 
+/* Bluetooth steps back for a visitor at most a second after WiFi starts
+ * serving one, checked on every pass of idx_task (it wakes four times a
+ * second) and inside its queue drain. It was checked in the drain alone: on a
+ * busy bench the queue never empties and the check below it came 45 s late
+ * (C3, 2026-11-23); on a quiet station nothing is drained and it came with
+ * the half-minute pass, 70 s after the page was asked for, while the shared
+ * radio served the page at half speed (C3, 2026-12-19). */
+static void ble_back_for_visitor(void)
+{
+    static uint32_t s_back_look_ms;
+    uint32_t ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (xprs_wifi_is_busy() && ms - s_back_look_ms >= 1000) {
+        s_back_look_ms = ms;
+        ble_duty_apply();
+    }
+}
+
 static void idx_task(void *arg)
 {
     (void)arg;
@@ -10852,19 +10928,7 @@ static void idx_task(void *arg)
          * (2026-08-30, the first evening the Heltec V3 was on the air). */
         while (s_idxq_r != s_idxq_w) {
             int r = s_idxq_r;
-            /* Bluetooth steps back for a visitor from here too, at most once
-             * a second: on a busy bench this queue never empties, the check
-             * below the drain was reached 45 s after the visitor arrived,
-             * and for those 45 s WiFi had no memory to answer them with
-             * (C3, 2026-11-23). */
-            {
-                static uint32_t s_back_look_ms;
-                uint32_t ms = (uint32_t)(esp_timer_get_time() / 1000);
-                if (xprs_wifi_is_busy() && ms - s_back_look_ms >= 1000) {
-                    s_back_look_ms = ms;
-                    ble_duty_apply();
-                }
-            }
+            ble_back_for_visitor();
             /* 10.10.3: a removal in the public rooms, heard on any bearer. */
             if (!s_idxq[r].own) xapi_wc_public_heard(s_idxq[r].wire, s_idxq[r].len);
             if (s_index && xcfg_get_bool("index_on", true)) {
@@ -12021,6 +12085,7 @@ named_done:
             log_drain(due);
         }
 
+        ble_back_for_visitor();
         esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(250));
     }
@@ -13402,6 +13467,12 @@ static void ui_task(void *arg)
  * report, docs/esp32.md). esp_rom_printf: this runs inside the allocator. */
 static void alloc_failed(size_t size, uint32_t caps, const char *fn)
 {
+#if !(defined(CONFIG_SPIRAM) && CONFIG_SPIRAM)
+    /* A PSRAM-first claim (xprs_big_calloc and friends) on a board without
+     * PSRAM: the caller takes internal memory next, so it is no failure,
+     * and twenty of these at every boot hid the ones that are. */
+    if (caps & MALLOC_CAP_SPIRAM) return;
+#endif
     esp_rom_printf("alloc failed: %u B caps 0x%x in %s, largest free %u\n", (unsigned)size,
                    (unsigned)caps, fn ? fn : "?",
                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
@@ -14036,12 +14107,10 @@ void xapp_run(const xapp_board_t *board)
     /* The Reticulum uplink (compiled out on boards without the memory;
      * idle unless config.ini names an rns_hub). Wires it carries land in
      * seen_note like every radio's, and idx_air answers on it. */
+    /* Set up only: the uplink and the visitor API on links to it start at
+     * this station's first address (rns_net_up), when they can reach
+     * somebody. */
     xprsrns_init(on_rns);
-    /* And the visitor API on links to it (spec/API-HTTP.md, "The same API
-     * over a Reticulum link"): a browser reaches this station through a
-     * gateway at https://xprs.dev/in/<callsign>. Each call is made to our
-     * own httpd over the loopback, so only where that runs. */
-    if (xprs_api_httpd() && !xcfg_long_range()) xapi_rns_start();
 
 
     /* 6 KB, not 3: once a minute this task calls air_identity(), and signing

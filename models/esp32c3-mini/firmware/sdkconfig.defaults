@@ -42,6 +42,10 @@ CONFIG_LWIP_MAX_SOCKETS=16
 # core dump is how a watchdog reset names its task at the next boot.
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+# The dump writer's own progress lines, printed during the panic, live in
+# DRAM (5,283 bytes on the C3, 2026-12-19). The dump itself, its check at
+# boot and the summary the station airs (zc:) do not need them.
+CONFIG_ESP_COREDUMP_LOGS=n
 # Two app slots; an image that cannot come up is replaced by the one that
 # could, and the 90 s panicking watchdog is what turns a hang into that.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
@@ -138,6 +142,9 @@ CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
 CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
 CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+# The flash driver from the chip's ROM instead of a copy in IRAM (2026-12-19).
+# It lacks only SPI_FLASH_AUTO_SUSPEND, which this build does not use.
+CONFIG_SPI_FLASH_ROM_IMPL=y
 # WiFi's static receive buffers are claimed at init, 1.6 KB each: 10 by
 # default. Six still carries a station and a softAP; the dynamic pools grow
 # only under load, and are capped where the M5Stack caps them.

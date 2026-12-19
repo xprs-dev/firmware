@@ -670,3 +670,13 @@ reuse potential.
   Reticulum, else the lane it was heard on); a new "ask an archive for X"
   reuses both instead of a third copy. Skip a peer whose catch-up page is
   arriving (`cu_peer_t.await`): a second ask ends that replay at the peer.
+
+- **Pick under the store lock, send after it** (`history_common` with
+  `hist_pick` / `hist_row` in `xprs_api.c`): an index query collects the
+  record numbers its answer is made of, and the rows are read again with
+  `xprsindex_get` and sent once the lock is released, gathered into a buffer
+  of a few TCP segments. Any handler that answers a network peer from the
+  index uses this shape: a send waits up to the socket timeout, and nothing
+  may hold the store that long.
+- **`ble_back_for_visitor()`** (`xprs_app.c`): the one check that steps
+  Bluetooth back while WiFi serves somebody, called on every idx_task pass.

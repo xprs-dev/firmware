@@ -430,3 +430,56 @@ heap. That is the number to reflash for.
   board could claim them at `xwc_init` instead.
 - `espcoredump` carries 6.8 KB of `.data`/`.bss`; the over-the-air panic
   summary (`zc:` in the service beacon) depends on it.
+
+# The ESP32-C3 mini, 2026-12-19: RAM, and the hotspot that stopped answering
+
+A blank C3 (400 KB SRAM, no PSRAM, 4 MB flash) set up from the app as
+X3K9Y4 settled at 17.6 KB free with a 3.4 KB low point, and a phone on its
+hotspot could not keep Bluetooth, the page and a send alive together. What
+was measured, on the board, with the image of the day:
+
+**Where the RAM went.** Static D/IRAM 141,524 B (`.data` 18,436, `.bss`
+73,256, IRAM code 49,832). The page (`XPRS_CHAT_PAGE_GZ`, 163 KB) and every
+constant were already in flash (0x3C… rodata); none of it was in RAM. Heap
+marks through boot, then the same image with the Reticulum hub off
+(`cfg set rns_hub off`): Reticulum took 13 KB the moment it was armed
+(settled 17,600 B on, 30,640 B off; low point 3,432 against 22,416), with no
+WiFi address to use it on.
+
+| change | what it gave |
+|---|---|
+| Reticulum and the API-over-Reticulum task start at the first address (`xprsrns_net_up`, from the GOT_IP event via `wk_tick`), not at boot | settled 17.6 → 36.3 KB free with no WiFi network set |
+| `CONFIG_SPI_FLASH_ROM_IMPL=y` (the flash driver in ROM) | IRAM code 49,832 → 41,374 B, so 8.4 KB more heap |
+| `CONFIG_ESP_COREDUMP_LOGS=n` | `.data` 18,436 → 12,868 B |
+| `XPRS_STACK_BLERX=6144` (4,020 of 8,192 B were never used) | 2 KB |
+| together | static 127,602 B; after boot 50.5 KB free, settled about 52.5 KB, low point 42.8 KB; flash 98.9 → 97.7 % |
+
+Not possible here: the Bluetooth controller in flash (IDF 5.2.1 does not
+offer it for the C3), and radio buffers in flash (DMA reaches internal SRAM
+only, and a flash write stops the cache for the whole chip).
+
+**The hotspot.** With RAM fixed it still answered slowly, and the log said
+why: the history handler sent its rows to the phone from inside the index
+query, holding the store lock across each 5 s send wait. One slow phone held
+the store 11 to 13 s at a time, about 70 times in 20 minutes, and the
+writer, the Bluetooth and LAN history answers and the page's next request
+all waited. Each fix, measured from the phone on the hotspot:
+
+| fix | before | after |
+|---|---|---|
+| history rows picked under the lock, read again and sent after it | holds up to 13 s | about 1 s (the flash read itself) |
+| rows gathered to three segments (MSS 536) per send instead of a chunk per row | 120 rows 13.3 s | 1.4 to 3 s |
+| the page sent in one `httpd_resp_send` from the flash mapping instead of 1 KB chunks | 164 KB in 14.5 s | 7.5 to 8 s |
+| a failed send ends the answer (it made three more, 5 s each) | one dead socket held the worker 20 s | 5 s |
+| Bluetooth steps back on every idx pass while WiFi serves, not only while the index queue drains | up to 70 s after the page was asked for | within a second |
+
+Bluetooth and WiFi share the C3's one radio: with Bluetooth up the same 120
+rows took 4 to 8 s. With a phone on the hotspot, Bluetooth now comes back
+only when WiFi keeps 16 KB after it (its cost measured at each step back,
+about 28 KB) and steps back again under 8 KB, which ends the join and leave
+loop seen twice that morning.
+
+Still open: the page fires about seven requests at start, and a station
+with one HTTP worker answers them in turn, so the ones with 6 s timeouts
+fail on a C3 until the next poll; and an index query takes about a second
+on this board whatever its size.

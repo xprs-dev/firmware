@@ -262,26 +262,29 @@ typedef struct {
     const char *asker;    /* the session's callsign, or NULL */
     bool has_after;       /* after=: only records filed after this one */
     uint32_t after;
+    uint32_t *picked;     /* the records the answer is made of, in order */
+    size_t picked_n, picked_cap;
 } hist_ctx_t;
 
-static bool hist_emit(const xprsidx_rec_t *rec, void *arg)
+/* One row of the answer into s_api_buf: its length, or -1 when this asker
+ * is not served the record. */
+static int hist_row(const xprsidx_rec_t *rec, hist_ctx_t *c)
 {
-    hist_ctx_t *c = (hist_ctx_t *)arg;
     bool own = rec->flags & XI_F_OUTGOING;
     /* Told at an earlier ask (spec/API-HTTP.md, `after`): records are
      * numbered as they are filed. */
-    if (c->has_after && rec->index <= c->after) return true;
-    if (c->dir == 1 && own) return true;
-    if (c->dir == 2 && !own) return true;
+    if (c->has_after && rec->index <= c->after) return -1;
+    if (c->dir == 1 && own) return -1;
+    if (c->dir == 2 && !own) return -1;
     if (c->mail_for) {
-        if (!(rec->flags & XI_F_MAIL)) return true;
-        if (!call_matches(c->mail_for, rec->to)) return true;
+        if (!(rec->flags & XI_F_MAIL)) return -1;
+        if (!call_matches(c->mail_for, rec->to)) return -1;
     }
-    if (c->room && strcasecmp(rec->to, c->room) != 0) return true;
+    if (c->room && strcasecmp(rec->to, c->room) != 0) return -1;
     /* A hosted room's traffic stays in its room (XPRS.md 10.10.1): the
      * open listing leaves out what is addressed to one of this station's
      * X5 groups, as the Dart core's WebChatApi does. */
-    if (!c->room && rec->to[0] && xwc_room_of(rec->to)) return true;
+    if (!c->room && rec->to[0] && xwc_room_of(rec->to)) return -1;
     /* The web chat's rules (XPRS.md 10.10): removed by a moderator, sent
      * away, or Local kept from outside the station's network. */
     {
@@ -292,12 +295,12 @@ static bool hist_emit(const xprsidx_rec_t *rec, void *arg)
             xprs_scope_reach_wire(rec->wire, rec->len) == XPRS_REACH_LOCAL;
         if (xwc_hide_row(c->group, rec->id, rec->from, xprsidx_type_name(rec->type),
                          scope_local, c->local || c->keep_local))
-            return true;
+            return -1;
         /* 10.10.3: removed from the public rooms by a listed moderator. In
          * its reach: a message to nobody, not said in the Local room. */
         if (!rec->to[0] && xwc_public_removed(rec->id) &&
             strcmp(xprsidx_type_name(rec->type), "message") == 0) {
-            if (xprs_scope_reach_wire(rec->wire, rec->len) != XPRS_REACH_LOCAL) return true;
+            if (xprs_scope_reach_wire(rec->wire, rec->len) != XPRS_REACH_LOCAL) return -1;
         }
     }
     /* A request to join (XPRS.md 10.3): a post by somebody who was no
@@ -305,7 +308,7 @@ static bool hist_emit(const xprsidx_rec_t *rec, void *arg)
     bool request = c->room && xwc_row_request(c->room, rec->from, rec->ts);
     if (request && ((!c->staff && !(c->asker && call_matches(c->asker, rec->from))) ||
                     strcmp(xprsidx_type_name(rec->type), "message") != 0))
-        return true;
+        return -1;
     const char *sig = !(rec->flags & XI_F_SIGNED)   ? "none"
                       : (rec->flags & XI_F_VERIFIED) ? "verified"
                                                       : "unverified";
@@ -340,7 +343,7 @@ static bool hist_emit(const xprsidx_rec_t *rec, void *arg)
          * shown in no room. */
         (rec->flags & XI_F_OUTRANGE) ? "true" : "false",
         request ? "\"request\":true," : "");
-    if (n < 0 || n >= (int)ROW) return true;
+    if (n < 0 || n >= (int)ROW) return -1;
     /* As in log_emit: the closing quote and brace are not optional. A
      * heavily escaped wire (every byte over 0x7e becomes six characters)
      * can reach the end of the row, and a row that ends mid-string takes
@@ -352,10 +355,27 @@ static bool hist_emit(const xprsidx_rec_t *rec, void *arg)
     /* The answer has a size it must fit (a visitor on a Reticulum link to
      * a board with little RAM): the newest rows that fit are the answer, as
      * with `limit`. */
+    return n;
+}
+
+/* Under the store's lock: which records the answer is made of, nothing
+ * sent. The rows used to go out from here, one chunk each, and a phone on a
+ * weak link took up to 5 s a chunk: the lock was held 11 to 13 s at a time,
+ * and the writer, the Bluetooth and LAN history answers and the page's next
+ * request all waited behind one visitor's download (C3, 2026-12-19). */
+static bool hist_pick(const xprsidx_rec_t *rec, void *arg)
+{
+    hist_ctx_t *c = (hist_ctx_t *)arg;
+    int n = hist_row(rec, c);
+    if (n < 0) return true;
+    /* The answer has a size it must fit (a visitor on a Reticulum link to
+     * a board with little RAM): the newest rows that fit are the answer, as
+     * with `limit`. */
     if (c->fit && c->bytes + (size_t)n > c->fit) return false;
     c->bytes += (size_t)n;
     c->emitted++;
-    return httpd_resp_send_chunk(c->req, row, n) == ESP_OK;
+    c->picked[c->picked_n++] = rec->index;
+    return c->picked_n < c->picked_cap;
 }
 
 static esp_err_t history_common(httpd_req_t *req, bool mail_only)
@@ -488,20 +508,56 @@ static esp_err_t history_common(httpd_req_t *req, bool mail_only)
         ctx.fit = fit > fixed ? fit - fixed : 1;
     }
     resp_json(req);
-    httpd_resp_send_chunk(req, head, n);
+    /* A send that failed ends the answer: each one waits out the send
+     * timeout (5 s) on a peer that stopped reading, and four in a row held
+     * the server's one worker for 20 s while every other visitor's request
+     * queued (C3, 2026-12-19). */
+    if (httpd_resp_send_chunk(req, head, n) != ESP_OK) return ESP_FAIL;
 
     /* Take the store for the read and hand it straight back -- the writer
-     * keeps accepting into RAM meanwhile (docs/esp32.md). */
-    xprsindex_pause_writes(s_cfg->index, true);
-    xprsindex_query(s_cfg->index, &q, hist_emit, &ctx);
-    xprsindex_pause_writes(s_cfg->index, false);
+     * keeps accepting into RAM meanwhile (docs/esp32.md). The records are
+     * picked under the lock and sent after it, each read again on its own
+     * (a record evicted in between is left out). */
+    /* Rows go out gathered, about one TCP segment a send: a chunk per row
+     * met the phone's delayed acknowledgement, and 120 rows took 13 s. */
+    enum { HIST_OUT = 3 * 536 };   /* three segments at this MSS */
+    xprsidx_rec_t *rec = malloc(sizeof *rec + HIST_OUT + q.limit * sizeof(uint32_t));
+    if (rec) {
+        char *out = (char *)(rec + 1);
+        size_t out_n = 0;
+        bool sent_ok = true;
+        ctx.picked = (uint32_t *)(out + HIST_OUT);
+        ctx.picked_cap = q.limit;
+        xprsindex_pause_writes(s_cfg->index, true);
+        xprsindex_query(s_cfg->index, &q, hist_pick, &ctx);
+        xprsindex_pause_writes(s_cfg->index, false);
+        ctx.emitted = 0;
+        for (size_t i = 0; i < ctx.picked_n && sent_ok; i++) {
+            if (!xprsindex_get(s_cfg->index, ctx.picked[i], rec)) continue;
+            int rn = hist_row(rec, &ctx);
+            if (rn < 0) continue;
+            ctx.emitted++;
+            if (out_n + (size_t)rn > HIST_OUT && out_n) {
+                sent_ok = httpd_resp_send_chunk(req, out, out_n) == ESP_OK;
+                out_n = 0;
+            }
+            if (!sent_ok) break;
+            if ((size_t)rn > HIST_OUT)
+                sent_ok = httpd_resp_send_chunk(req, s_api_buf, rn) == ESP_OK;
+            else { memcpy(out + out_n, s_api_buf, rn); out_n += (size_t)rn; }
+        }
+        if (sent_ok && out_n)
+            sent_ok = httpd_resp_send_chunk(req, out, out_n) == ESP_OK;
+        free(rec);
+        if (!sent_ok) return ESP_FAIL;
+    }
 
     char cnt[32];
     n = snprintf(cnt, sizeof cnt, "],\"count\":%d,", ctx.emitted);
-    httpd_resp_send_chunk(req, cnt, n);
+    if (httpd_resp_send_chunk(req, cnt, n) != ESP_OK) return ESP_FAIL;
     if (mn < 0) mn = 0;
     tail[mn++] = '}';
-    httpd_resp_send_chunk(req, tail, mn);
+    if (httpd_resp_send_chunk(req, tail, mn) != ESP_OK) return ESP_FAIL;
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 

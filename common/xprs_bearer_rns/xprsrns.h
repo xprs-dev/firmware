@@ -52,6 +52,15 @@ typedef void (*xprsrns_wire_cb_t)(const char *wire, int len);
 void xprsrns_init(xprsrns_wire_cb_t cb);
 
 /**
+ * @brief This station has an address: start the uplink xprsrns_init() set up.
+ *
+ * The hub task, its peer table and its socket are claimed here, not at boot,
+ * because before an address they can reach nobody. Called on every address;
+ * a no-op once up, and tried again at the next address if it failed.
+ */
+void xprsrns_net_up(void);
+
+/**
  * @brief Come up on a Reticulum transport somebody else already started.
  *
  * There is one receive-callback slot on the uplink, so a board whose own
@@ -219,6 +228,7 @@ void xprsrns_serve_stats(int *links, size_t *bytes, uint32_t *requests);
 
 typedef void (*xprsrns_wire_cb_t)(const char *wire, int len);
 static inline void xprsrns_init(xprsrns_wire_cb_t cb) { (void)cb; }
+static inline void xprsrns_net_up(void) {}
 static inline void xprsrns_attach(xprsrns_wire_cb_t cb) { (void)cb; }
 static inline void xprsrns_feed(const uint8_t *f, size_t n) { (void)f; (void)n; }
 static inline void xprsrns_set_hello(const char *w, int n) { (void)w; (void)n; }
