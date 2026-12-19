@@ -583,6 +583,78 @@ static volatile int s_idxq_w, s_idxq_r;   /* single writer set, single reader */
 static uint32_t s_idxq_dropped;
 
 static xprsidx_t *s_index;
+
+#if CONFIG_HEAP_TASK_TRACKING
+/* Bench diagnostic (branch c3-heap-diag, never published): who holds the
+ * internal heap, by task, with the reason it was printed. */
+static void heap_by_task(const char *why)
+{
+        /* The heap diagnostic build (env c3diag): the internal heap each task
+         * holds, largest first. "-" is memory allocated before the scheduler
+         * ran or by a task that has since ended. */
+        {
+            static heap_task_totals_t tot[24];
+            static size_t ntot;
+            heap_task_info_params_t hp = {
+                .caps = { MALLOC_CAP_INTERNAL }, .mask = { MALLOC_CAP_INTERNAL },
+                .totals = tot, .num_totals = &ntot, .max_totals = 24,
+            };
+            ntot = 0;
+            heap_caps_get_per_task_info(&hp);
+            char h[220];
+            int hn = 0;
+            for (int k = 0; k < 8; k++) {
+                int best = -1;
+                for (size_t i = 0; i < ntot; i++)
+                    if (tot[i].size[0] && (best < 0 || tot[i].size[0] > tot[best].size[0])) best = (int)i;
+                if (best < 0) break;
+                const char *nm = tot[best].task ? pcTaskGetName(tot[best].task) : "-";
+                hn += snprintf(h + hn, sizeof h - hn, " %s:%u/%u", nm,
+                               (unsigned)tot[best].size[0], (unsigned)tot[best].count[0]);
+                tot[best].size[0] = 0;
+                if (hn >= (int)sizeof h - 24) break;
+            }
+            ESP_LOGW(TAG, "heap by task [%s] free=%u min=%u largest=%u:%s", why,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), h);
+            /* Once, a minute in: the archive task's blocks of 512 B or more,
+             * with the caller that took each (return address). */
+            static bool s_listed;
+            TaskHandle_t it = xTaskGetHandle("idx");
+            if (!s_listed && it && esp_timer_get_time() > 60000000LL) {
+                s_listed = true;
+                static heap_task_block_t blk[48];
+                TaskHandle_t want[1] = { it };
+                heap_task_info_params_t bp = {
+                    .caps = { MALLOC_CAP_INTERNAL }, .mask = { MALLOC_CAP_INTERNAL },
+                    .tasks = want, .num_tasks = 1,
+                    .num_totals = &ntot,  /* read even when no totals are asked */
+                    .blocks = blk, .max_blocks = 48,
+                };
+                ntot = 0;
+                size_t nblk = heap_caps_get_per_task_info(&bp);
+                ESP_LOGW(TAG, "idx blocks: %u; the archive's own state is at %p", (unsigned)nblk, (void *)s_index);
+                for (size_t i = 0; i < nblk; i++)
+                    if (blk[i].size >= 512)
+                        ESP_LOGW(TAG, "idx block %u B at %p", (unsigned)blk[i].size, blk[i].address);
+            }
+        }
+}
+
+/* Bench diagnostic only: the low point names nobody by itself, so every
+ * 250 ms the free heap is compared with the last print, and each further
+ * 1 KB fall below 16 KB prints the holders. */
+static void heap_watch(void *arg)
+{
+    (void)arg;
+    static size_t s_last = SIZE_MAX;
+    size_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (f < 16384 && f + 1024 <= s_last) { s_last = f; heap_by_task("low"); }
+    else if (f >= 20480) s_last = SIZE_MAX;
+}
+#endif
+
 /* The archive budget the storage takes (10 MB on the default partition, or
  * what the board's storage_mount said), and whether the board said none. */
 static uint64_t s_idx_base = 10u * 1024u * 1024u;
@@ -5926,54 +5998,7 @@ static void status_task(void *arg)
             if (held) ESP_LOGW(TAG, "unread socket input %d B:%s", held, q);
         }
 #if CONFIG_HEAP_TASK_TRACKING
-        /* The heap diagnostic build (env c3diag): the internal heap each task
-         * holds, largest first. "-" is memory allocated before the scheduler
-         * ran or by a task that has since ended. */
-        {
-            static heap_task_totals_t tot[24];
-            static size_t ntot;
-            heap_task_info_params_t hp = {
-                .caps = { MALLOC_CAP_INTERNAL }, .mask = { MALLOC_CAP_INTERNAL },
-                .totals = tot, .num_totals = &ntot, .max_totals = 24,
-            };
-            ntot = 0;
-            heap_caps_get_per_task_info(&hp);
-            char h[220];
-            int hn = 0;
-            for (int k = 0; k < 8; k++) {
-                int best = -1;
-                for (size_t i = 0; i < ntot; i++)
-                    if (tot[i].size[0] && (best < 0 || tot[i].size[0] > tot[best].size[0])) best = (int)i;
-                if (best < 0) break;
-                const char *nm = tot[best].task ? pcTaskGetName(tot[best].task) : "-";
-                hn += snprintf(h + hn, sizeof h - hn, " %s:%u/%u", nm,
-                               (unsigned)tot[best].size[0], (unsigned)tot[best].count[0]);
-                tot[best].size[0] = 0;
-                if (hn >= (int)sizeof h - 24) break;
-            }
-            ESP_LOGW(TAG, "heap by task (bytes/blocks):%s", h);
-            /* Once, a minute in: the archive task's blocks of 512 B or more,
-             * with the caller that took each (return address). */
-            static bool s_listed;
-            TaskHandle_t it = xTaskGetHandle("idx");
-            if (!s_listed && it && esp_timer_get_time() > 60000000LL) {
-                s_listed = true;
-                static heap_task_block_t blk[48];
-                TaskHandle_t want[1] = { it };
-                heap_task_info_params_t bp = {
-                    .caps = { MALLOC_CAP_INTERNAL }, .mask = { MALLOC_CAP_INTERNAL },
-                    .tasks = want, .num_tasks = 1,
-                    .num_totals = &ntot,  /* read even when no totals are asked */
-                    .blocks = blk, .max_blocks = 48,
-                };
-                ntot = 0;
-                size_t nblk = heap_caps_get_per_task_info(&bp);
-                ESP_LOGW(TAG, "idx blocks: %u; the archive's own state is at %p", (unsigned)nblk, (void *)s_index);
-                for (size_t i = 0; i < nblk; i++)
-                    if (blk[i].size >= 512)
-                        ESP_LOGW(TAG, "idx block %u B at %p", (unsigned)blk[i].size, blk[i].address);
-            }
-        }
+        heap_by_task("alive");
 #endif
         {
             uint32_t v = 0, sf = 0, ws = 0, wd = 0;
@@ -14291,4 +14316,11 @@ void xapp_run(const xapp_board_t *board)
     xh_heap_floor(heap_floor());
     if (s_idx_task) vTaskPrioritySet(s_idx_task, 3);
     heap_mark("after boot");
+#if CONFIG_HEAP_TASK_TRACKING
+    {
+        static esp_timer_handle_t s_hw;
+        const esp_timer_create_args_t a = { .callback = heap_watch, .name = "heapwatch" };
+        if (esp_timer_create(&a, &s_hw) == ESP_OK) esp_timer_start_periodic(s_hw, 250000);
+    }
+#endif
 }

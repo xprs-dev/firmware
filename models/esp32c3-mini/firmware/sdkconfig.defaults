@@ -197,3 +197,4 @@ CONFIG_LWIP_IPV6=n
 # No LoRa radio on this board (.lora = NULL): the bearer is built as stubs
 # and the SX1262, Meshtastic and MeshCore code is not linked.
 CONFIG_XPRS_LORA=n
+CONFIG_HEAP_TASK_TRACKING=y

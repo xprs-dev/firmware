@@ -32,6 +32,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 
 static const char *TAG = "rns_tcp";
 
@@ -65,6 +66,16 @@ void rns_tcp_set_idle_cb(void (*cb)(void *ctx), void *ctx)
 {
     s_idle_cb = cb;
     s_idle_ctx = ctx;
+}
+
+
+/* Bench diagnostic (c3-heap-diag): the heap at the hub's events. */
+static void heap_line(const char *what)
+{
+    ESP_LOGW(TAG, "heap %s: free=%u min=%u largest=%u", what,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
 
 static rns_hdlc_rx_t s_rx;          /* static: 600-odd bytes, not stack */
@@ -239,7 +250,9 @@ static void rns_tcp_task(void *arg)
         rns_hdlc_rx_init(&s_rx);
         s_sock = sock;
         s_connects++;
+        heap_line("hub up");
         if (s_rx_cb) s_rx_cb(NULL, 0, s_rx_ctx);   /* "we are up" — announce now */
+        heap_line("hub up, announced");
 
         while (s_running && !s_paused) {
             int n = recv(sock, buf, sizeof buf, 0);
@@ -261,6 +274,7 @@ static void rns_tcp_task(void *arg)
             break;
         }
 
+        heap_line("hub down");
         xSemaphoreTake(s_tx_mtx, portMAX_DELAY);
         s_sock = -1;
         xSemaphoreGive(s_tx_mtx);

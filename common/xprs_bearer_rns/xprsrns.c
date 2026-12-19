@@ -609,7 +609,11 @@ static void srv_run(srv_job_t *j)
         if (!src) return;
     }
     s_srv_requests++;
-    ESP_LOGI(TAG, "link request answered: %u bytes", (unsigned)src->len);
+    ESP_LOGW(TAG, "link request answered: %u bytes; heap free=%u min=%u largest=%u",
+             (unsigned)src->len,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     if (xSemaphoreTake(s_tx_lock, pdMS_TO_TICKS(10000)) != pdTRUE) {
         if (src->release) src->release(src);
         return;
