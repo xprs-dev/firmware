@@ -705,6 +705,14 @@ static bool s_stepped_back;
 #define XPRSBLE_RESTART_FREE (36u * 1024u)
 #endif
 
+/* The block the controller's init needs, held while Bluetooth is stepped
+ * back. WiFi's traffic cuts what the controller gave back into pieces: a C3
+ * had 49 KB free and its largest block 8 bytes short of the 9216 the init
+ * wants, every half minute for four minutes, and Bluetooth never came back
+ * (2026-12-19). Taken from what the controller just freed, so WiFi still
+ * gains 19 of its 28 KB. */
+static void *s_restart_hold;
+
 bool xprsble_step_back(bool back)
 {
     if (back == s_stepped_back) return true;
@@ -718,6 +726,8 @@ bool xprsble_step_back(bool back)
         s_ble_up = false;
         s_adv_configured = false;
         tn_stop();
+        if (!s_restart_hold)
+            s_restart_hold = heap_caps_malloc(XPRSBLE_RESTART_BLOCK, MALLOC_CAP_INTERNAL);
         s_stepped_back = true;
         ESP_LOGI(TAG, "stepped back for WiFi: controller down, %u B free",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -729,6 +739,10 @@ bool xprsble_step_back(bool back)
      * WiFi has cut into pieces does not count. */
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (s_restart_hold) {               /* the block is in hand */
+        largest = XPRSBLE_RESTART_BLOCK;
+        before += XPRSBLE_RESTART_BLOCK;
+    }
     if (largest < XPRSBLE_RESTART_BLOCK || before < XPRSBLE_RESTART_FREE) {
         ESP_LOGW(TAG, "not back yet: %u B free, largest block %u; the controller wants %u and %u",
                  (unsigned)before, (unsigned)largest,
@@ -736,8 +750,11 @@ bool xprsble_step_back(bool back)
         return false;
     }
     s_scan_paused = false;
+    free(s_restart_hold);               /* handed to the controller's init */
+    s_restart_hold = NULL;
     if (radio_up() != ESP_OK) {
         s_scan_paused = true;
+        s_restart_hold = heap_caps_malloc(XPRSBLE_RESTART_BLOCK, MALLOC_CAP_INTERNAL);
         return false;
     }
     if (s_last_ad_n) air_raw_ad(s_last_ad, s_last_ad_n);

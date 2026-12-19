@@ -4450,6 +4450,10 @@ static int  pwr_ap_clients(void);        /* with the power policy, below */
 /* Under this much free heap, Bluetooth steps back while WiFi serves anybody
  * (ble_duty_apply, ble_back_for_visitor). */
 #define BLE_HEAP_FLOOR (8 * 1024)
+/* Set by alloc_failed: an internal allocation failed. A dip shorter than
+ * the idx pass's quarter second took a C3 from 11 KB to 1.3 KB unseen
+ * (2026-12-19); the failure it causes is the event that says so. */
+static volatile bool s_heap_failed;
 
 static void ble_duty_apply(void)
 {
@@ -4501,7 +4505,8 @@ static void ble_duty_apply(void)
         size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
         bool guests = pwr_ap_clients() > 0;
         bool serving = guests || s_ip_str[0];
-        bool starved = serving && free_now < BLE_HEAP_FLOOR;
+        bool starved = serving && (free_now < BLE_HEAP_FLOOR || s_heap_failed);
+        s_heap_failed = false;
         static uint32_t s_starved_s;    /* when it last stepped back for want of heap */
         if (xprs_wifi_is_busy() || starved) {
             if (!s_back) {
@@ -10851,10 +10856,11 @@ static void ble_back_for_visitor(void)
 {
     static uint32_t s_back_look_ms;
     uint32_t ms = (uint32_t)(esp_timer_get_time() / 1000);
-    /* And at once when the heap is under Bluetooth's floor (ble_duty_apply):
-     * a LAN burst took a C3 from 6.8 KB to 676 bytes in three seconds. */
-    bool short_of_heap = xprsble_is_active() &&
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < BLE_HEAP_FLOOR;
+    /* And at once when the heap is under Bluetooth's floor or an allocation
+     * failed (ble_duty_apply): a LAN burst took a C3 from 6.8 KB to 676 bytes
+     * in three seconds. */
+    bool short_of_heap = xprsble_is_active() && (s_heap_failed ||
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < BLE_HEAP_FLOOR);
     if (short_of_heap || (xprs_wifi_is_busy() && ms - s_back_look_ms >= 1000)) {
         s_back_look_ms = ms;
         ble_duty_apply();
@@ -13538,6 +13544,7 @@ static void alloc_failed(size_t size, uint32_t caps, const char *fn)
      * and twenty of these at every boot hid the ones that are. */
     if (caps & MALLOC_CAP_SPIRAM) return;
 #endif
+    s_heap_failed = true;               /* Bluetooth steps back (ble_duty_apply) */
     esp_rom_printf("alloc failed: %u B caps 0x%x in %s, largest free %u\n", (unsigned)size,
                    (unsigned)caps, fn ? fn : "?",
                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
