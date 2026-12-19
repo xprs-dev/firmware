@@ -1238,8 +1238,15 @@ void xprsrns_feed(const uint8_t *frame, size_t len)
  * (core preferences_service.dart _defaultRnsServers), so a board, the server
  * and the phones meet on the same Reticulum network as soon as each has the
  * internet. `rns_hub` overrides it (a comma list); `rns_hub = off` keeps the
- * station off Reticulum. */
-#define XRNS_DEFAULT_HUBS "rns.wisco.network:4242,sydney.reticulum.au:4242"
+ * station off Reticulum.
+ *
+ * hub1.xprs.dev first (2026-12-19). rns.wisco.network runs Python Reticulum
+ * 1.6.2, which drops unstamped announces and path requests, and a board
+ * stamps neither: on wisco alone a board was never findable (xprs.dev/in/
+ * resolved its key and no route), and its firmware fetch found the image and
+ * then "nobody addressable" every minute. The core moved hub1 first on
+ * 2026-12-08; this list had stayed behind. */
+#define XRNS_DEFAULT_HUBS "hub1.xprs.dev:4242,rns.wisco.network:4242"
 
 /* Set up and waiting for an address (xprsrns_net_up). */
 static bool s_armed;
