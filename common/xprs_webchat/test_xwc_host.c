@@ -456,8 +456,14 @@ int main(void)
     CHECK(xwc_rooms_post(body, s_buf, sizeof s_buf) == 200 && !jfind(room), "closed");
 
     {
-        char g[20];
+        char g[40];
         CHECK(xwc_group_of("LISBOA", g, sizeof g) && !strcmp(g, "LISBOA"), "LISBOA is an open group");
+        CHECK(xwc_group_of("РУССКИЙ", g, sizeof g) && !strcmp(g, "РУССКИЙ") &&
+              xwc_group_of("東京", g, sizeof g) && xwc_group_of("ПРОВЕРКА7", g, sizeof g),
+              "an open group is named in any script (7.3)");
+        CHECK(xwc_group_of("ДДДДДДДДДДДДДДДД", g, sizeof g) && !xwc_group_of("ДДДДДДДДДДДДДДДДД", g, sizeof g) &&
+              !xwc_group_of("東京東京東京東京東京東", g, sizeof g),
+              "16 characters, 32 bytes");
         CHECK(xwc_group_of("X5ABCD", g, sizeof g) != NULL, "a closed group this station does not host is served by name");
         CHECK(!xwc_group_of("local", g, sizeof g) && !xwc_group_of("X1ALIC", g, sizeof g) &&
               !xwc_group_of("CT1ABC", g, sizeof g) && !xwc_group_of("MT0012ABCD", g, sizeof g),

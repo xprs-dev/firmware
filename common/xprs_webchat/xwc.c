@@ -395,15 +395,27 @@ static bool looks_issued(const char *c, int n)
     return false;
 }
 
+/* An open group's name (XPRS.md 7.3): letters and digits of any script, `-`
+ * and `_`, 1 to 16 characters and at most 32 bytes of UTF-8, uppercase as
+ * the wire writes it (`РУССКИЙ`). A board has no Unicode tables: a byte of
+ * another script counts as a letter, and only ASCII lowercase is refused. */
 const char *xwc_group_of(const char *v, char *out, size_t cap)
 {
-    int n = v ? (int)strlen(v) : 0;
-    if (n < 1 || n > 16 || (size_t)n >= cap) return NULL;
+    int n = v ? (int)strlen(v) : 0, chars = 0;
+    if (n < 1 || n > 32 || (size_t)n >= cap) return NULL;
     for (int i = 0; i < n; i++) {
-        char c = v[i];
-        if (!(isupper((unsigned char)c) || isdigit((unsigned char)c) || (i && (c == '_' || c == '-'))))
+        unsigned char c = (unsigned char)v[i];
+        if (c >= 0x80) {
+            if ((c & 0xC0) == 0x80) { if (!i) return NULL; continue; }   /* a continuation */
+            if (c < 0xC2 || c > 0xF4) return NULL;                       /* no lead byte */
+            chars++;
+            continue;
+        }
+        chars++;
+        if (!(isupper(c) || isdigit(c) || (i && (c == '_' || c == '-'))))
             return NULL;
     }
+    if (chars > 16) return NULL;
     if (n >= 2 && v[0] == 'X' && v[1] == '5') {
         if (n < 3 || strchr(v, '-') || strchr(v, '_') || xwc_room_of(v)) return NULL;
     } else if (xprs_is_unissued(v, n) || looks_issued(v, n)) {

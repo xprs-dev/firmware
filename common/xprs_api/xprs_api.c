@@ -268,6 +268,23 @@ typedef struct {
 
 /* One row of the answer into s_api_buf: its length, or -1 when this asker
  * is not served the record. */
+/* %XX and + in a query value, in place (httpd_query_key_value hands the
+ * value over as sent). A broken escape is kept as written. */
+static void pct_decode(char *s)
+{
+    char *o = s;
+    for (const char *i = s; *i; i++) {
+        if (*i == '%' && isxdigit((unsigned char)i[1]) && isxdigit((unsigned char)i[2])) {
+            char h[3] = { i[1], i[2], 0 };
+            *o++ = (char)strtol(h, NULL, 16);
+            i += 2;
+        } else {
+            *o++ = *i == '+' ? ' ' : *i;
+        }
+    }
+    *o = 0;
+}
+
 static int hist_row(const xprsidx_rec_t *rec, hist_ctx_t *c)
 {
     bool own = rec->flags & XI_F_OUTGOING;
@@ -390,7 +407,7 @@ static esp_err_t history_common(httpd_req_t *req, bool mail_only)
     xapi_wc_public_poll();
 
     char query[256] = {0}, p[48], call[48] = {0}, session[XWC_TOKEN_LEN + 8] = {0};
-    char room[20] = {0};
+    char room[40] = {0};   /* an open group: up to 32 bytes of UTF-8 (7.3) */
     hist_ctx_t ctx = { .req = req, .group = s_cfg->callsign };
     ctx.local = xapi_wc_local(req);
     ctx.keep_local = ctx.local || !xwc_local_private();
@@ -445,8 +462,12 @@ static esp_err_t history_common(httpd_req_t *req, bool mail_only)
     q.trusted = owner;
     /* A room this station hosts (XPRS.md 10.10.1): its rows are the ones
      * addressed to it; a private one is served to its members only. */
-    const char *hosted = httpd_query_key_value(query, "room", p, sizeof p) == ESP_OK
-                         ? xwc_room_of(p) : NULL;
+    /* The room as written, %-decoded: an open group may be named in any
+     * script (`room=%D0%A0...` is РУССКИЙ, XPRS.md 7.3). */
+    char rq[112] = {0};
+    bool has_room = httpd_query_key_value(query, "room", rq, sizeof rq) == ESP_OK;
+    if (has_room) pct_decode(rq);
+    const char *hosted = has_room ? xwc_room_of(rq) : NULL;
     if (hosted) {
         if (!xwc_may_read_room(hosted, session))
             return resp_error(req, "404 Not Found", "no such room");
@@ -460,8 +481,7 @@ static esp_err_t history_common(httpd_req_t *req, bool mail_only)
         ctx.group = room;
         ctx.staff = xwc_room_staff(room, session[0] ? session : NULL);
         ctx.asker = who;
-    } else if (httpd_query_key_value(query, "room", p, sizeof p) == ESP_OK &&
-               xwc_group_of(p, room, sizeof room)) {
+    } else if (has_room && xwc_group_of(rq, room, sizeof room)) {
         /* A group by name (XPRS.md 7.3, 10): its rows are the ones addressed
          * to it. An open group is anybody's; a closed one this board does
          * not host it cannot verify, so it fails open (10.7). Group traffic
@@ -471,10 +491,10 @@ static esp_err_t history_common(httpd_req_t *req, bool mail_only)
         ctx.room = room;
         ctx.group = room;
         if (s_cfg->group_read) s_cfg->group_read(room);
-    } else if (httpd_query_key_value(query, "room", p, sizeof p) == ESP_OK) {
-        q.room = !strcmp(p, "local")    ? XPRS_REACH_LOCAL + 1
-                 : !strcmp(p, "regional") ? XPRS_REACH_REGIONAL + 1
-                 : !strcmp(p, "global")   ? XPRS_REACH_GLOBAL + 1
+    } else if (has_room) {
+        q.room = !strcmp(rq, "local")    ? XPRS_REACH_LOCAL + 1
+                 : !strcmp(rq, "regional") ? XPRS_REACH_REGIONAL + 1
+                 : !strcmp(rq, "global")   ? XPRS_REACH_GLOBAL + 1
                                           : 0xFF;   /* matches nothing */
     }
     char mailcall[48] = {0};

@@ -10294,7 +10294,7 @@ static void idx_answer_history(const char *ask_wire, int ask_len,
      * the group's roster, and a member's acts and posts verify only against
      * that member's key. A station that never met them read every post of a
      * closed group as a stranger's and showed none. */
-    char gbuf[17];
+    char gbuf[40];   /* an open group: up to 32 bytes of UTF-8 (7.3) */
     if (only[0] && ((only[0] == 'X' && only[1] == '5') ||
                     xwc_group_of(only, gbuf, sizeof gbuf))) {
         char authors[4][XPRS_CALL_LEN];
