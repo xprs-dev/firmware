@@ -114,6 +114,17 @@ static char s_pass[64];
 #define XH_ADDR  "wifi address"
 #define XH_INDEX "archive"
 
+/* An address is owed only by a station that has a network to join. One
+ * with WiFi on and no network named runs its hotspot and ESP-NOW and will
+ * never be given an address: it was reported DEGRADED for ever, and the
+ * same verdict is the OTA self-test's, so every image sent to it over the
+ * air was taken back at two minutes as one that "did not come up"
+ * (C3 X3K9Y4, 2026-12-19). */
+static bool addr_wanted(void)
+{
+    return xcfg_get_bool("wifi_on", true) && s_ssid[0] != 0;
+}
+
 /* What a board is documented to boot with; see docs/esp32.md. The floor
  * catches a step change -- a setting that stopped being applied -- not
  * ordinary drift, so it sits below the transient and above the failure.
@@ -5848,7 +5859,7 @@ static void status_task(void *arg)
         xh_set(XH_HTTP, xprs_api_httpd() != NULL);
         xh_set(XH_LAN, xprslan_is_active() || !xcfg_get_bool("wifi_on", true));
         xh_set(XH_NOW, xprsnow_is_active() || !xcfg_get_bool("espnow_on", XPRS_ESPNOW_DEFAULT_ON));
-        xh_set(XH_ADDR, !xcfg_get_bool("wifi_on", true) || s_ip_str[0] != 0);
+        xh_set(XH_ADDR, !addr_wanted() || s_ip_str[0] != 0);
         xh_set(XH_INDEX, s_index != NULL || s_idx_none ||
                !xcfg_get_bool("index_on", true));
         xh_report(false);
@@ -12068,7 +12079,9 @@ named_done:
                 xprsindex_set_verifier(s_index, index_verifier);
                 s_api_cfg.index = s_index;
             }
-            ESP_LOGW(TAG, "archive wiped from the Settings panel");
+            /* Who asked (the panel or the console), as the note on the
+             * volume says it: this line used to name the panel whatever did. */
+            ESP_LOGW(TAG, "archive %s", s_wipe_why);
         }
 
         /* The log ring hits the flash every 10 s -- a freeze leaves the
