@@ -90,7 +90,7 @@ Missing:
    also follow GitHub stable releases (`xprs_updates` has the check); health
    counters and a remote log for an unattended box.
 10. **Cut-over.** Router forwards per decision 2, the ESP32 claims its own name,
-    the Pi stays as keeper and second archiver or retires. A week's soak, then
+    the Pi stays as keeper and second archive or retires. A week's soak, then
     `FIRMWARE.md`, `docs/esp32.md` and the xprs.dev/server page gain an "ESP32
     station" option.
 

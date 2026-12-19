@@ -220,7 +220,7 @@ xTaskCreatePinnedToCore(task, "name", stack, arg, prio, NULL, 1);
 ### It came back, wearing a different hat
 
 Writing this page down did not stop it happening again. `cmd:history` -- an
-archiver answering "what have you heard" -- was written to answer inline, on
+archive answering "what have you heard" -- was written to answer inline, on
 whatever task heard the ask. That put a FatFs query on the **NimBLE host task**
 (priority 21, core 0) for a Bluetooth ask and on the LAN bearer's task for a UDP
 one, and it put the replay's record reads on `rns_relay`, which was created with
@@ -398,7 +398,7 @@ Two consequences worth building around:
   an `sdspi` driver AND arbitrating a bus the radio is on, which is the kind
   of coupling that turns "the archive is busy" into "the station missed a
   packet". Its `storage, data, fat` partition is 11.38 MB and its archive
-  budget 10 MB. So the T-Deck can serve an always-on archiver's ROLE but not
+  budget 10 MB. So the T-Deck can serve an always-on archive's ROLE but not
   its DEPTH -- 28k records against the dongle's card -- and the
   board with the card is the one to put beside a router.
 
@@ -475,7 +475,7 @@ The slot count follows the budget
 full-size packets is at most an eighth of the budget, and never under 256.
 That is 256 on the 832 KB boards (C3 mini, generic) and the e-paper's 704 KB
 without a card, 1024 on the Heltec V3, 2048 on the 16 MB boards and 4096 for an
-always-on archiver on a card. A store already on a volume keeps the slot
+always-on archive on a card. A store already on a volume keeps the slot
 count it was made with, and one holding old-format segments stays at 4096.
 
 Until 2026-10 every record was a fixed **320-byte** slot whatever the
@@ -523,7 +523,7 @@ is a statement about these boards, not about the role.
 **And what it gates is local, because there is no word for it on the air.**
 This used to decide whether the beacon said `serve:archive,super` -- a word
 XPRS.md 13's vocabulary does not contain, so only this project's own receivers
-could read it, and a genuinely deep archiver from any other implementation was
+could read it, and a genuinely deep archive from any other implementation was
 rated ordinary however much it held. Since 2026-09 the beacon says `archive`
 and nothing else; the depth it wants judged is `count:` on the same packet, the
 wakefulness is `uptime:`, and the lane it arrived on says whether it can be
@@ -923,7 +923,7 @@ Note the order in that table. `api_start` and the BLE host now come BEFORE the
 card and the bearers, and that is not tidiness -- see "The boot order is the
 allocator" below.
 
-The whole cycle repeated on the M5Stack Core the day it grew an archiver, and
+The whole cycle repeated on the M5Stack Core the day it grew an archive, and
 the same medicine worked: `xprsidx_wr`'s 8 KB start became a coin toss at
 ~29 KB free, so the index task moved to the top of `app_main` (heap still one
 172 KB block) with its create checked and logged; LVGL's pool was sized from
@@ -933,7 +933,7 @@ the screen; and `max_files` came back DOWN after being raised "to be safe" --
 each open `FILE` is a 4 KB sector cache, so raising it to 12 had offered the
 heap a 48 KB hole. Steady-state free heap went 29 KB -> 57 KB. A rarely-used
 debug path (the serial frame dump) had also grown a 41 KB `malloc` nobody
-re-measured; it failed silently the day the archiver moved in. Anything that
+re-measured; it failed silently the day the archive moved in. Anything that
 must not die quietly encodes in small static chunks instead of allocating
 the whole answer.
 
@@ -2770,10 +2770,10 @@ beside `replay on espnow:` for a phone's ask; before, only the second.
 
 `common/xprs_fwfetch` makes a station update itself from the folder the
 project publishes (`docs/plan-firmware-folders.md`, XPRS.md 7.7.3, 11.2,
-11.8): every six hours it asks an archiver `cmd:history kind:file
+11.8): every six hours it asks an archive `cmd:history kind:file
 only:X1WATT` (the callsign the publisher's key derives), believes a `t:file`
 only when it verifies against the pinned `fwkey`, takes the newest
-`<board>-<version>.bin` tagged with its channel, asks the archiver for it
+`<board>-<version>.bin` tagged with its channel, asks the archive for it
 with `cmd:file`, opens a link to that station's `xprs/files` destination and
 streams the resource into the OTA slot, then installs under 11.8's rollback.
 
@@ -2782,7 +2782,7 @@ Nothing is configured: a published image pins the project's publisher key
 `fwchan` to `stable`. An operator may pin another key (`cfg set fwkey`), pick
 `beta`, or switch it off. The holders are the XPRS apps around the station,
 which keep every release automatically (the app's FirmwareMirrorService) and
-deposit the publisher's descriptions with their archivers, so the archiver a
+deposit the publisher's descriptions with their archives, so the archive a
 station asks has the answer and the bytes.
 
 Watching it: `/api/status` carries `fwfetch` (publisher, channel, the best
@@ -2946,9 +2946,9 @@ it, the panic path itself is the bug, and that is what to chase.
 ## A browser visitor is a station (2026-11-08)
 
 A person chatting through the hotspot page used to be invisible to the
-archiver: `api_send_wire()` aired their packets and filed them, and nothing
+archive: `api_send_wire()` aired their packets and filed them, and nothing
 else happened. Nobody could leave them a private message for later, and no
-other archiver could route to them. What changed, and where the RAM went:
+other archive could route to them. What changed, and where the RAM went:
 
 - **Heard on `lan`, through the API.** `api_heard()` runs on the httpd task
   with RAM-only work: the devices row (`xst_dev_mark_api`: the freshest
@@ -2957,7 +2957,7 @@ other archiver could route to them. What changed, and where the RAM went:
   gossip note (our LAN is its own witness, 12.9.4) and a touch of the served
   table. `/api/session` proving a key is the same hearing
   (`xprs_api_cfg_t.visitor_heard`). The `link:lan` observation deposited with
-  the archivers lists the visitor in `hears:`. The held-mail release trigger
+  the archives lists the visitor in `hears:`. The held-mail release trigger
   (`s_rel`) skips a callsign whose freshest `lan` row is the API: the page
   pulls, a LAN re-air would reach every station but them.
 - **Mail over HTTP belongs to its two parties.** `history_common()` sets
@@ -2973,7 +2973,7 @@ other archiver could route to them. What changed, and where the RAM went:
   `mail` (`api_session_extra`); offering records the visitor in the index's
   served table (`served.txt`, 16 rows without PSRAM, 64 with, LRU) so their
   mail is class 3 from that moment while the page signs the `t:mailbox`
-  that other archivers learn from. `xprsindex_holders_for()` answers "who
+  that other archives learn from. `xprsindex_holders_for()` answers "who
   holds for X" from the verified declarations (narrowest active window,
   9.12.1) with this station first when it serves X.
 - **Declarations after the verifier.** `xi_decl_note_rec()` runs on the task
@@ -2997,7 +2997,7 @@ other archiver could route to them. What changed, and where the RAM went:
   day's declarations (12.9.5), outside the watermark chain. A miss names
   holders before hearers in `m:try`.
 - **Peer keys.** `s_peers` is 64 with PSRAM, 32 without, and when full the
-  key least recently asked about goes (not an archiver we lean on, a served
+  key least recently asked about goes (not an archive we lean on, a served
   visitor, or the owner): the 33rd hotspot visitor used to get a 409 for as
   long as the station stayed up.
 

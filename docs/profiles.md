@@ -20,7 +20,7 @@ devices and the internet well.
 
 ## Long range (`profile = longrange`)
 
-A repeater and archiver that bridges long-range ESP-NOW links and the local
+A repeater and archive that bridges long-range ESP-NOW links and the local
 devices, for a site where range matters more than serving visitors.
 
 - **ESP-NOW** on its own channel (`espnow_ch`, 13) with the long-range PHY

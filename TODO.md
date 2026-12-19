@@ -141,7 +141,7 @@ docs/lora.md, "The rules we follow", and reads its "Lessons learned".**
    checked on the desktop against the bench (app/docs/meshtastic.md section
    5). Not yet seen on a phone, and not yet seen on any screen: the chat's
    Meshtastic room notes and the finder's "via Meshtastic" row were tested in
-   the chat harness only. The bundled chat (0.7.28) and archiver (0.7.6) are
+   the chat harness only. The bundled chat (0.7.28) and archive (0.7.6) are
    rebuilt in `assets/wapps`.
 3. **Soak the Heltec's heap.** With the bridge on, free heap is steady at
    11.8 KB but the minimum ever reached 5.0 KB after 90 s and was still
@@ -283,7 +283,7 @@ agreed, as `hq:`:
   the carriers. This firmware ranks `X3`, `X4`, `X1`, then loudest, then
   freshest.
 - **`q:hears`** for section 8 -- 10.6.3 says the full list reaches an
-  archiver "over section 6.6 parts", but section 8 assigns no word to ask
+  archive "over section 6.6 parts", but section 8 assigns no word to ask
   for it. Not implemented here: there is no 6.6 part support in this
   firmware, and with a 16-row store against 19 callsigns a packet the
   truncation it would relieve cannot happen on an ESP32.

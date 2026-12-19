@@ -341,7 +341,7 @@ The app half of the same rules is in `app/docs/meshtastic.md` section 5.
 3. **The sender's consent sets the reach.** Without "OK to MQTT" (the
    Meshtastic app's default) a translation is `scope:local`: this station's
    local bearers now, never the internet, never carried for someone absent,
-   never deposited with an archiver (XPRS.md 13.11.3). The station's own index
+   never deposited with an archive (XPRS.md 13.11.3). The station's own index
    keeps it. With "OK to MQTT" it is global and goes onto Reticulum too.
 4. **A DM goes onto LoRa only for a Meshtastic node this bridge has heard
    itself** (in its node table since boot, or its key, learned here and
@@ -497,10 +497,10 @@ Meshtastic's default channel and does three things there at once:
 3. **bridges**: Meshtastic users and XPRS users message each other, on the
    public channel and directly, both ways.
 
-**Meshtastic's MQTT broker is the archiver's, not the board's (2026-12-14).**
+**Meshtastic's MQTT broker is the archive's, not the board's (2026-12-14).**
 A board puts nothing on `mqtt.meshtastic.org` and has no setting for it.
-What it hears or is handed reaches its archiver over XPRS (LoRa to a board
-on the LAN, Bluetooth to a phone, the LAN itself), and the archiver, a server
+What it hears or is handed reaches its archive over XPRS (LoRa to a board
+on the LAN, Bluetooth to a phone, the LAN itself), and the archive, a server
 with `meshtastic_mqtt:` set, is the gateway onto the broker both ways (core
 `services/mqtt/xprs_mqtt_uplink.dart`, app `docs/plan-mqtt.md`).
 
@@ -1797,7 +1797,7 @@ at priority 4, `idx` at 3, `script` at 2.
 
 Note what that does to the four earlier records, which showed `crash.task` as
 `ui` three times and `idx` once: on the rehearsal's reading those name the
-task that would not yield, which puts the UI and archiver paths in the frame
+task that would not yield, which puts the UI and archive paths in the frame
 and leaves the classifier and the bridges out of it. That is a direction, not
 a cause, and `starved` is what will settle it. The direction did hold: what
 stopped the reboots was a feed in the UI flush path, and nothing in the

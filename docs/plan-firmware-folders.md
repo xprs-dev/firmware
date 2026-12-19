@@ -2,7 +2,7 @@
 
 *Plan, 2026-10-25. The decision this records: no new mechanism. A firmware
 release is a folder published by a person (XPRS.md 7.7.3), found through the
-archivers (12.6, 12.9.2), listed by its XFL1 listing (7.7.2), fetched with
+archives (12.6, 12.9.2), listed by its XFL1 listing (7.7.2), fetched with
 `cmd:file` (11.2) over a Reticulum resource, and installed under 11.8's
 rules. Every device has Reticulum; a device with storage keeps copies and
 serves them; the phones and desktops are holders too.*
@@ -25,7 +25,7 @@ serves them; the phones and desktops are holders too.*
 |---|---|---|---|
 | A person publishes a folder: `t:file kind:folder` naming an XFL1 listing | 7.7.3, 7.7.2 | folders exist (op-log lane, DHT, resources); the packet-layer snapshot is **not built** | reads nothing of it yet |
 | Each member is described: `t:file file: size: name:` signed | 7.7.1 | not built as a packet | `t:file` is archived (`XI_T_FILE`), not read |
-| Descriptions reach readers through archivers | 12.3, 12.6 | `depositArchivers` exists | asks archivers `cmd:history` over Reticulum already (the catch-up poller); needs a second question, `only:<publisher> kind:file` |
+| Descriptions reach readers through archives | 12.3, 12.6 | `depositArchivers` exists | asks archives `cmd:history` over Reticulum already (the catch-up poller); needs a second question, `only:<publisher> kind:file` |
 | Bytes by hash, `cmd:file` then a Reticulum resource | 11.2, 11.2.2 | **built**: `xprs/files` link, `GET_FILE sha(32)`, the file as one resource, verified by sha | needs a link initiator and a resource receiver in C |
 | Holders say what they hold | 8.1, 12.9.2 | `q:have`, provider records | later: `serve:files`, answer `q:have` and `cmd:file` from SD |
 | Install, prove, report | 11.8 | pushes exist (`XprsFwPush`) | `xprs_ota` installs a streamed image and reports 200/500 |
@@ -65,9 +65,9 @@ and asks nobody for anything:
   that document, believes only what verifies against the publisher's key,
   downloads and verifies the images, keeps the newest set, serves them by
   digest over Reticulum and Bluetooth, re-airs the signed descriptions
-  verbatim and deposits them with its archivers.
+  verbatim and deposits them with its archives.
 - **Every published station** pins the publisher's key on first boot and,
-  with `fwauto` on by default, asks its archivers for the publisher's
+  with `fwauto` on by default, asks its archives for the publisher's
   folder, fetches a newer image for its board over a Reticulum link and
   resource, and installs it under 11.8 (`common/xprs_fwfetch`). A station
   with a microSD lands the image on the card first (`/idx/fw/<board>-
@@ -95,7 +95,7 @@ link under the transfer dies with that socket, which is what had killed
 the two earlier attempts at 1.2 and 1.6 MB. Ninety seconds without a byte,
 it opened a fresh link and asked for the rest with `GET_RANGE` from byte
 7388, finished at 21:27, installed and restarted as 0.6.0-beta.2. On the
-laptop, the station's `cmd:file` had also been meeting the archiver's
+laptop, the station's `cmd:file` had also been meeting the archive's
 stranger budget (two asks an hour, 429): the station now waits ten minutes
 after a round that asked and thirty-five after a 429, and an app serves a
 mirrored image to anyone past that budget (app commit 836ba63, in the next
@@ -116,7 +116,7 @@ share that stack. The bench C3 (X3SQS6) was on a 0.1.0 build from before
 the fetcher existed, so it got one more flash over the cable; from there
 it updates itself like the T-Deck. That flash found two boot-order races
 the C3's single core exposes (the statistics loader filling rings
-`xst_init` had not allocated, the archiver looking up a Reticulum peer
+`xst_init` had not allocated, the archive looking up a Reticulum peer
 before `xprsrns_init`), both fixed, and one cadence hole: the C3's first
 folder ask went to the T-Deck at the very second the T-Deck was rebooting
 into beta.4, and an unanswered ask used to wait six hours. It now retries
@@ -141,11 +141,11 @@ Not written: a station serving the copies on its card to its neighbours
 
 1. **App core, `XprsFolder`**: build and parse XFL1; publish a folder
    snapshot (listing stored content-addressed and held, `t:file kind:folder`,
-   one `t:file` per member) and deposit it with the archivers. Pure, tested.
+   one `t:file` per member) and deposit it with the archives. Pure, tested.
 2. **Station, `xprs_folder`**: parse XFL1 and member descriptions, verify
    against `fwkey`, pick the newest image for this board and channel. Pure C,
    host-tested.
-3. **Station, discovery**: the archiver poller asks `only:<publisher>
+3. **Station, discovery**: the archive poller asks `only:<publisher>
    kind:file` on its own cadence; replayed descriptions feed step 2.
 4. **Station, Reticulum link and resource receiver** in C, wire-compatible
    with RNS 1.3.5 and checked against vectors reticulum-dart produces, parts
@@ -153,7 +153,7 @@ Not written: a station serving the copies on its card to its neighbours
    piece and the one that makes "use Reticulum" true.
 5. **Station, the fetch and install**: `cmd:file` to a holder, the resource
    into `xprs_ota`, verify, install, report 200/500 to the owner and the
-   archivers; `fwauto` policy, idle only, jittered, never the same failed
+   archives; `fwauto` policy, idle only, jittered, never the same failed
    digest twice.
 6. **App, the publisher's folder**: the always-on station with the publisher
    key fills the stable and beta folders from the firmware releases (sha256

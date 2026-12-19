@@ -53,7 +53,7 @@ source:battery` hourly on Bluetooth and every 3 h on LoRa.
 
 **Is the preferred station of the people it meets.** Its beacons are signed
 and carry `hears:` with `link:ble`, which is what writes it into the L2 visit
-history of every archiver that hears them (XPRS.md 12.9.4): the network
+history of every archive that hears them (XPRS.md 12.9.4): the network
 learns, without anybody configuring anything, that mail for those people
 should come through this card. The owner's phone also names its card first
 in its `t:mailbox hold:` (9.12).

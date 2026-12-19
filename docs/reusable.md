@@ -393,7 +393,7 @@ reuse potential.
   spinlock on first use, recursive so the entry points may call each
   other) for the next shared crypto or codec context.
 - **Tables allocated at init, read from other tasks (`chat_ensure()`,
-  `peer_find()`, `xst_stats_load()`)** -- on the single-core C3 the archiver
+  `peer_find()`, `xst_stats_load()`)** -- on the single-core C3 the archive
   and the bearers are up before `app_main` reaches `xst_init()` and
   `xprsrns_init()`, and a packet heard two seconds into the boot reaches
   their tables first. Two shapes, both already in the tree: allocate on
@@ -667,6 +667,6 @@ reuse potential.
   task notes what to ask (a flag and a name, rate-limited per name), and
   `idx_task` builds, signs and sends it, because signing needs its stack.
   `gw_send(call, wire, len)` reaches a peer the catch-up's way (addressed
-  Reticulum, else the lane it was heard on); a new "ask an archiver for X"
+  Reticulum, else the lane it was heard on); a new "ask an archive for X"
   reuses both instead of a third copy. Skip a peer whose catch-up page is
   arriving (`cu_peer_t.await`): a second ask ends that replay at the peer.
