@@ -143,6 +143,45 @@ and only then asks for the link.
 Not written: a station serving the copies on its card to its neighbours
 (`serve:files`, `q:have`, `cmd:file` as a responder: step 7's second half).
 
+**The ESP32-C3 updated itself from a server, 2026-12-19.** X3K9Y4 on a home
+LAN, firmware 0.7.13 (local build with the hub fix): it heard 0.7.14 within
+minutes of the release and fetched nothing for hours. Three causes, in the
+order they were found:
+
+1. Its hubs were rns.wisco.network and sydney. wisco runs Python RNS 1.6.2,
+   which drops unstamped announces and path requests, and a board stamps
+   neither: connected, never findable (`fwfetch: nobody addressable yet`,
+   xprs.dev/in/x3k9y4 said no archive could be reached). hub1.xprs.dev is
+   first in `XRNS_DEFAULT_HUBS` since 0.7.14.
+2. The holder list was the publisher, the archive that replayed the
+   description, any archive. The publisher's phone was off; the archives
+   (Pi X3PTZM, n5 X3N5K5) kept the descriptions but not the images (only
+   apps mirrored) and answered `404 m:try X1WATT`, which the fetcher does
+   not follow.
+3. The phone that held the bytes (TANK2) re-aired the descriptions verbatim,
+   with no `via:`, so nothing named it.
+
+Fixed by moving the mirror into the core (core a251b65; app e52acc3b and
+server d235152 start it with `startFirmwareMirror()`), re-airing through
+`relayedBy` so the mirror is in `via:`, and asking the `via:` stations
+before the archives (firmware d9666d4, released as 0.7.15). Measured with
+the C3 flashed by cable as 0.7.14 of that code and nothing touched after:
+
+| time | |
+|---|---|
+| 22:32:14 | n5 server restarted to read the feed at once (a server reads it at start, then six-hourly) |
+| 22:32:30 | the C3 hears the re-air (`via:X3N5K5`) and asks X3N5K5 with `cmd:file` |
+| 22:32:31 | 202, slot open, link up; window 2, then 8 parts |
+| 22:35:26 | 1,542,432 bytes arrived and verified, installed, restarted as 0.7.15 |
+| +346 s | `this image proved itself -- rollback cancelled` |
+| reset | a hardware reset boots 0.7.15 again, every bearer up, Reticulum on hub1 |
+
+About three minutes for the image, server to board over the LAN-side hub
+path. Still owed: archives that tell each other who holds a digest, so a
+board asking any archive is pointed at a holder (and the fetcher following
+`m:try`); boards on images before 0.7.14 keep wisco first and need a local
+update or `cfg set rns_hub`.
+
 ## Work, in order
 
 1. **App core, `XprsFolder`**: build and parse XFL1; publish a folder

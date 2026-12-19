@@ -513,3 +513,8 @@ was on, so a station never given a network said `STATION DEGRADED` at every
 boot, and the OTA self-test, which reads the same roster, would have taken
 back every image sent to it over the air. An address is owed only with a
 network to join (`addr_wanted()`).
+
+**Flash, 2026-12-19.** With the hub list and the `via:` holders (0.7.15)
+the C3 image is 1,539,210 bytes of its 1,572,864-byte slot (97.9 %); the
+holders list costs 48 bytes of static RAM. 33 KB of slot are left: the next
+C3 feature has to bring its own savings.
