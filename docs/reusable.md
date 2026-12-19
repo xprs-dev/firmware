@@ -680,3 +680,15 @@ reuse potential.
   may hold the store that long.
 - **`ble_back_for_visitor()`** (`xprs_app.c`): the one check that steps
   Bluetooth back while WiFi serves somebody, called on every idx_task pass.
+- **`xi_fp_size(FILE *)`** (`xprsindex.c`): a file size from the open
+  handle (`lseek` on its descriptor). On LittleFS `stat()` or a size by name
+  is a directory lookup, 55 ms on the C3; size a file you are about to read
+  through its handle, never by its path.
+- **`xi_tail_win_t`** (`xprsindex.c`): a read window that starts on the
+  caller's stack and grows once to a heap buffer when the first one was not
+  enough (and stays small if the heap says no). Use it for any "read the
+  newest N, then more if needed" loop over a flash file: each extra window
+  is another open.
+- **`addr_wanted()`** (`xprs_app.c`): whether this station owes a WiFi
+  address (WiFi on and a network named). Health, the OTA self-test and
+  anything else that judges the station by its address ask it.

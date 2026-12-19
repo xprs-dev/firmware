@@ -621,6 +621,20 @@ static uint32_t xi_file_size(const char *path)
     return (uint32_t)sb.st_size;
 }
 
+/* An open file's size, from its descriptor: lseek(SEEK_END) on the fd, never
+ * the stream's fseek/ftell (FatFs, above) and never stat() by name. On the
+ * LittleFS of a board without a card, stat() and the fstat() behind
+ * fseek(SEEK_END) look the path up again in a directory of hundreds of files:
+ * 55 ms each, and a 40-row query made about twenty of them, a second under
+ * the store's lock (C3, 2026-12-19). Both VFS drivers answer lseek from the
+ * handle. The stream's position is stale afterwards: every reader here seeks
+ * (fseek SEEK_SET) before it reads. */
+static uint32_t xi_fp_size(FILE *f)
+{
+    off_t end = f ? lseek(fileno(f), 0, SEEK_END) : -1;
+    return end < 0 ? 0 : (uint32_t)end;
+}
+
 /* CRC-16/CCITT-FALSE. A bit at a time: a record is ~300 bytes and this runs
  * on the writer task and the readers, never on a radio's thread. */
 static uint16_t xi_crc16(uint16_t crc, const void *data, size_t n)
@@ -886,22 +900,58 @@ static uint32_t xi_type_tail(const xprsidx_t *st, int type, uint32_t skip_end,
     char path[96];
     xi_type_path(st, path, sizeof path, type);
     FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
-    long end = ftell(f);
-    uint32_t have = (uint32_t)(end / (long)sizeof(uint32_t));
-    if (skip_end >= have) { fclose(f); return 0; }
-    uint32_t avail = have - skip_end;
-    uint32_t take = want < avail ? want : avail;
-    if (take > cap) take = cap;
-    if (take == 0) { fclose(f); return 0; }
-    if (fseek(f, (long)(avail - take) * (long)sizeof(uint32_t), SEEK_SET) != 0) {
+    uint32_t got = 0;
+    if (f) {
+        uint32_t have = xi_fp_size(f) / (uint32_t)sizeof(uint32_t);
+        if (skip_end < have) {
+            uint32_t avail = have - skip_end;
+            uint32_t take = want < avail ? want : avail;
+            if (take > cap) take = cap;
+            if (take && fseek(f, (long)(avail - take) * (long)sizeof(uint32_t),
+                              SEEK_SET) == 0)
+                got = (uint32_t)fread(out, sizeof(uint32_t), take, f);
+        }
         fclose(f);
-        return 0;
     }
-    uint32_t got = (uint32_t)fread(out, sizeof(uint32_t), take, f);
-    fclose(f);
     return got;
+}
+
+/*
+ * The window a query reads a tail through after its first one.
+ *
+ * Every window is an open of the tail file, and on the LittleFS of a board
+ * without a card an open is a directory lookup: 15 ms. The windows were 16
+ * and 32 entries on the HTTP task's stack, so a 120-row chat ask opened the
+ * same tail eight times (C3, 2026-12-19). The first window stays small (a
+ * query for the last four warnings reads one), and the next ones go through
+ * this heap window, sized so a chat page is one more open. Not kept open
+ * between windows: a card board allows three to six open files in all, and
+ * the writer and the scan cursor hold two. No heap: the small window still
+ * works, at the old cost.
+ */
+#define XI_TAIL_BIG 128
+typedef struct { uint32_t *buf; uint32_t cap; uint32_t *big; } xi_tail_win_t;
+
+static void xi_tail_win_init(xi_tail_win_t *w, uint32_t *small, uint32_t cap)
+{
+    w->buf = small;
+    w->cap = cap;
+    w->big = NULL;
+}
+
+/* Called after a window was used: the next one is the big one, if there is
+ * room for it. */
+static void xi_tail_win_grow(xi_tail_win_t *w)
+{
+    if (w->big) return;
+    w->big = (uint32_t *)malloc(XI_TAIL_BIG * sizeof(uint32_t));
+    if (w->big) { w->buf = w->big; w->cap = XI_TAIL_BIG; }
+}
+
+static void xi_tail_win_free(xi_tail_win_t *w)
+{
+    free(w->big);
+    w->big = NULL;
 }
 
 static bool xi_write_rec(xprsidx_t *st, const xi_rec_t *rec);
@@ -1134,14 +1184,14 @@ static bool xi_tab_load(xprsidx_t *st, uint32_t first, FILE *seg, uint32_t size)
     if (!st->rtab) return false;
     char path[96];
     xi_tab_path(st, path, sizeof path, first);
-    uint32_t tsize = xi_file_size(path);
-    if (tsize == xi_t3_old_size(st) || tsize == xi_t3_size(st)) {
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            bool ok = fread(st->rtab, 4, st->recs, f) == st->recs;
-            fclose(f);
-            if (ok) return true;
-        }
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        uint32_t tsize = xi_fp_size(f);
+        bool ok = (tsize == xi_t3_old_size(st) || tsize == xi_t3_size(st)) &&
+                  fseek(f, 0, SEEK_SET) == 0 &&
+                  fread(st->rtab, 4, st->recs, f) == st->recs;
+        fclose(f);
+        if (ok) return true;
     }
     XI_LOGW("segment %u: no table beside it; rebuilt from its records",
             (unsigned)first);
@@ -1378,8 +1428,8 @@ static bool xi_read_rec(xprsidx_t *st, uint32_t index, xi_rec_t *out)
          * next record, as it always was. */
         st->read_missing = !st->read_fp && errno == ENOENT;
         if (!st->read_fp) return false;
-        /* A closed segment, so the name lookup sees its whole size. */
-        st->read_size = xi_file_size(path);
+        /* A closed segment, so its handle sees its whole size. */
+        st->read_size = xi_fp_size(st->read_fp);
         int fmt = xi_fmt(st, first);
         if ((fmt != XI_FMT_BIN && !xi_seg_hdr_ok(st, st->read_fp, (uint16_t)fmt)) ||
             (fmt == XI_FMT_V3 && !xi_tab_load(st, first, st->read_fp, st->read_size))) {
@@ -4008,12 +4058,15 @@ static size_t xi_query_recent_typed(xprsidx_t *st, const xprsidx_query_t *q,
      * A single fixed window meant a handful of those hid every real answer
      * behind them, and asking for ONE recent warning returned none while asking
      * for three returned three. */
+    xi_tail_win_t w;
+    xi_tail_win_init(&w, idx, XI_TAIL_WINDOW);
     while (!xi_out_done(&o) && skip < XI_TAIL_MAX_SCAN) {
-        uint32_t got = xi_type_tail(st, q->type, skip, XI_TAIL_WINDOW,
-                                    idx, XI_TAIL_WINDOW);
+        const uint32_t *win = w.buf;
+        const uint32_t wcap = w.cap;
+        uint32_t got = xi_type_tail(st, q->type, skip, wcap, w.buf, wcap);
         if (got == 0) break;                       /* reached the start */
         for (uint32_t i = got; i > 0 && !xi_out_done(&o); i--) {
-            uint32_t n = idx[i - 1];
+            uint32_t n = win[i - 1];
             /* A zero is ambiguous: it is either a pointer to record 0 or the
              * hole a half-synced file leaves behind, and nothing on disk tells
              * the two apart. Treated as a hole — the cost is that the very
@@ -4026,8 +4079,10 @@ static size_t xi_query_recent_typed(xprsidx_t *st, const xprsidx_query_t *q,
             xi_out_put(&o, &r);
         }
         skip += got;
-        if (got < XI_TAIL_WINDOW) break;           /* that was the whole file */
+        if (got < wcap) break;                     /* that was the whole file */
+        xi_tail_win_grow(&w);
     }
+    xi_tail_win_free(&w);
     return xi_out_end(&o, &r);
 }
 
@@ -4046,7 +4101,8 @@ static size_t xi_query_recent_types(xprsidx_t *st, const xprsidx_query_t *q,
                                     xprsidx_emit_cb_t cb, void *ctx,
                                     uint32_t limit)
 {
-    struct { int type; uint32_t buf[XI_MULTI_WIN]; uint32_t pos, skip; bool done; }
+    struct { int type; uint32_t small[XI_MULTI_WIN]; xi_tail_win_t w;
+             uint32_t pos, skip; bool done; }
         c[XI_MULTI_MAX];
     int nc = 0;
     for (int t = 0; t < 32 && nc < XI_MULTI_MAX; t++)
@@ -4055,6 +4111,7 @@ static size_t xi_query_recent_types(xprsidx_t *st, const xprsidx_query_t *q,
             c[nc].pos = 0;
             c[nc].skip = 0;
             c[nc].done = false;
+            xi_tail_win_init(&c[nc].w, c[nc].small, XI_MULTI_WIN);
             nc++;
         }
     uint32_t scanned = 0, last = UINT32_MAX;
@@ -4066,18 +4123,19 @@ static size_t xi_query_recent_types(xprsidx_t *st, const xprsidx_query_t *q,
         int best = -1;
         for (int i = 0; i < nc; i++) {
             if (c[i].pos == 0 && !c[i].done) {
-                uint32_t got = xi_type_tail(st, c[i].type, c[i].skip, XI_MULTI_WIN,
-                                            c[i].buf, XI_MULTI_WIN);
+                if (c[i].skip) xi_tail_win_grow(&c[i].w);
+                uint32_t got = xi_type_tail(st, c[i].type, c[i].skip, c[i].w.cap,
+                                            c[i].w.buf, c[i].w.cap);
                 c[i].skip += got;
                 c[i].pos = got;
-                if (got < XI_MULTI_WIN) c[i].done = true;
+                if (got < c[i].w.cap) c[i].done = true;
             }
             if (c[i].pos && (best < 0 ||
-                             c[i].buf[c[i].pos - 1] > c[best].buf[c[best].pos - 1]))
+                             c[i].w.buf[c[i].pos - 1] > c[best].w.buf[c[best].pos - 1]))
                 best = i;
         }
         if (best < 0) break;
-        uint32_t n = c[best].buf[--c[best].pos];
+        uint32_t n = c[best].w.buf[--c[best].pos];
         scanned++;
         /* A zero is record 0 or a torn tail's hole (see above). Here it is
          * read, once: the record says which index it holds, and the mail
@@ -4096,6 +4154,7 @@ static size_t xi_query_recent_types(xprsidx_t *st, const xprsidx_query_t *q,
         xi_read_rec(st, 0, &r) && xi_matches(&r, q)) {
         xi_out_put(&o, &r);
     }
+    for (int i = 0; i < nc; i++) xi_tail_win_free(&c[i].w);
     return xi_out_end(&o, &r);
 }
 

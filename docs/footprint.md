@@ -479,7 +479,37 @@ only when WiFi keeps 16 KB after it (its cost measured at each step back,
 about 28 KB) and steps back again under 8 KB, which ends the join and leave
 loop seen twice that morning.
 
-Still open: the page fires about seven requests at start, and a station
-with one HTTP worker answers them in turn, so the ones with 6 s timeouts
-fail on a C3 until the next poll; and an index query takes about a second
-on this board whatever its size.
+**The index query, the same afternoon.** A chat ask (120 messages newest
+first) took 1.4 s under the store lock. Timed inside the query on the
+board, with 1,105 records in five segments of 256:
+
+| | before | after |
+|---|---|---|
+| sizing a file | `stat()` by name or `fseek(SEEK_END)`, each a lookup in a LittleFS directory of hundreds of files: 55 ms, about 20 a query | `lseek(fileno(f), 0, SEEK_END)` on the open handle (`xi_fp_size`): 0 ms |
+| the type tail | 8 to 9 windows of 16 or 32 entries, each a new open (15 ms) | the first window small, then 128 entries from the heap (`xi_tail_win_t`): 2 to 3 opens |
+| total | 1,350 to 1,870 ms | 650 to 750 ms |
+
+What is left is the format, not the code: a chat ask reads every segment
+that holds a message (five here), and on LittleFS the first read of a fresh
+handle walks the file's block list back to where it reads, about 25 ms, plus
+the open and the offset table (`.t3`, an open and 1 KB) at about 35 ms. A
+memo of segment headers already checked was tried and taken out: the walk
+it saved moved to the first record read. Keeping the tail files open between
+windows was not done either: a card board allows three to six open files,
+and the writer and the scan cursor hold two of them.
+
+**The page's requests.** The page asked for everything at once on opening,
+the board's one worker answered in turn and kept working on requests whose
+asker had given up, and every timeout counted from the moment of asking.
+Against the portal's mock station made serial, with history answers spread
+like the C3's (1.5 to 5 s, the same sequence for both), 8 of 15 requests
+failed; with two in flight still 8, because the second waits on the board
+while its clock runs. The page now sends every request through one door
+(portal `netTurn` / `netSend`): one at a time on the board page, six
+elsewhere, a person's own action first: 0 of 15 failed, chat drawn as soon.
+
+**Health without a network.** The roster wanted a WiFi address whenever WiFi
+was on, so a station never given a network said `STATION DEGRADED` at every
+boot, and the OTA self-test, which reads the same roster, would have taken
+back every image sent to it over the air. An address is owed only with a
+network to join (`addr_wanted()`).
