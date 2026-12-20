@@ -114,6 +114,7 @@ static int64_t s_hello_due_us;
  * connection may announce again once RECONNECT_ANN_S has passed since the
  * last one, so a flapping link still cannot spend a rationed hub's budget. */
 enum { RECONNECT_ANN_S = 180 };
+enum { HELLO_WAIT_S = 360 };   /* the longest a hello waits for the identity wire */
 static bool    s_fresh_conn;            /* connected since the last hello */
 
 static bool ann_slot_free(void)
@@ -413,9 +414,13 @@ static void hello_air(void)
     if (!ann_slot_free()) return;
     /* A hello with no wire after the tag teaches nobody our callsign, and on
      * a public hub it spends the hour's one announce. The station sets the
-     * identity wire a little after it connects; give it two minutes. */
+     * identity wire on its own schedule, 130 to 175 s after boot, so a
+     * fixed two minutes from the connect missed it (X3K9Y4, 2026-12-20:
+     * connected at 14.7 s, hello TAG ONLY at 134.7 s, identity at 174 s).
+     * Wait for the identity; only a station that never sets one airs the
+     * bare tag, after HELLO_WAIT_S. */
     if (s_hello_len == 0 &&
-        esp_timer_get_time() - s_hello_due_us < 120LL * 1000000)
+        esp_timer_get_time() - s_hello_due_us < (int64_t)HELLO_WAIT_S * 1000000)
         return;
     char hello[8 + sizeof s_hello];
     int hn = snprintf(hello, sizeof hello, "%cxprs", 4);
