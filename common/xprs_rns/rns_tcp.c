@@ -72,6 +72,9 @@ static uint32_t s_rx_packets, s_tx_packets, s_connects;
 
 bool rns_tcp_is_up(void) { return s_sock >= 0; }
 
+static TaskHandle_t s_task;
+bool rns_tcp_on_task(void) { return s_task && xTaskGetCurrentTaskHandle() == s_task; }
+
 void rns_tcp_stats(uint32_t *rx, uint32_t *tx, uint32_t *connects, uint32_t *dropped)
 {
     if (rx) *rx = s_rx_packets;
@@ -314,7 +317,7 @@ esp_err_t rns_tcp_start(const char *host, uint16_t port)
      * burst of announces starved idx for ninety seconds and the watchdog
      * did exactly what it is for. Below it, an uplink flood can never be
      * mistaken for a wedged station. */
-    if (xTaskCreatePinnedToCore(rns_tcp_task, "rns_tcp", XPRS_STACK_RNS, NULL, 2, NULL,
+    if (xTaskCreatePinnedToCore(rns_tcp_task, "rns_tcp", XPRS_STACK_RNS, NULL, 2, &s_task,
                                 XPRS_WORK_CORE)
         != pdPASS) {
         s_running = false;
