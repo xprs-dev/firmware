@@ -56,6 +56,9 @@ esp_err_t rns_tcp_start(const char *host, uint16_t port);
 void rns_tcp_pause(bool paused);
 void      rns_tcp_stop(void);
 bool      rns_tcp_is_up(void);
+/* True on the interface's own task: the one whose stack is sized for a
+ * signature (XPRS_STACK_RNS). */
+bool      rns_tcp_on_task(void);
 void      rns_tcp_set_rx_cb(rns_tcp_rx_cb_t cb, void *ctx);
 /** Called on the uplink's task after every read, and at least once a second
  *  while connected: work that needs this task's stack (signing) and must

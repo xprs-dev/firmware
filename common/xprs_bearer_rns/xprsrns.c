@@ -1007,6 +1007,13 @@ bool xprsrns_send(const char *wire, int len)
     if (len > RNS_MTU - 5 - 100) return false;   /* announce overhead */
     if (!clock_set()) { s_no_clock++; return false; }   /* see s_hello_due */
     if (s_ann_gap_s > 0) { s_paced++; return false; }    /* see s_ann_gap_s */
+    /* Signed on the uplink's task only. On a private hub every wire is an
+     * announce, an Ed25519 signature of several KB of stack, and it was
+     * made on whichever task said something: the C3's 6 KB status task
+     * overflowed in tweetnacl and the station crash-looped, seven panics in
+     * five minutes (rns_hub on the LAN, 2026-12-20). The uplink's task
+     * takes it from the queue when its slot comes (later_drain). */
+    if (!rns_tcp_on_task()) return xprsrns_send_later(wire, len);
 
     /* Paced by slot, not inside the lock: each send takes the next slot,
      * s_pace_ms after the last, and sleeps until it WITHOUT the lock. Paced
