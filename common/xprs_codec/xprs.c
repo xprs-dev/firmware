@@ -28,6 +28,18 @@ static bool key_ok(const char *k, int n)
     return true;
 }
 
+/* A wire never holds a NUL. One that does was written over an earlier,
+ * longer copy in a buffer and sent with the old length: what follows the
+ * first NUL is that copy's tail (Global, 2026-12-20:
+ * `... via:X3PTZM,X3K9Y4,X333SM\0K9Y4,X333SM via:X3K9Y4`). The packet ends
+ * there, here as in the core and the page. */
+static int wire_end(const char *w, int len)
+{
+    if (!w || len <= 0) return len;
+    const char *z = memchr(w, 0, (size_t)len);
+    return z ? (int)(z - w) : len;
+}
+
 bool xprs_looks_like(const uint8_t *wire, int len)
 {
     if (len < 2 || wire[0] != 't' || wire[1] != ':') return false;
@@ -130,7 +142,18 @@ static int trailer_split(const char *w, int from, int end,
         while (ve < end && w[ve] != ' ') ve++;
         if (!via_ok(w + vs, ve - vs) || !only_trailer(w, j + 1, end)) continue;
         *via = w + vs; *via_len = ve - vs;
-        if (cut < 0) cut = j;
+        if (cut < 0) {
+            cut = j;
+            /* A via: cut short by the size limit just before it (` vi`). */
+            static const char *const shorts[] = { " v", " vi", " via", " via:" };
+            for (int k = 3; k >= 0; k--) {
+                int sl = (int)strlen(shorts[k]);
+                if (cut - sl >= from && !memcmp(w + cut - sl, shorts[k], (size_t)sl)) {
+                    cut -= sl;
+                    break;
+                }
+            }
+        }
         break;
     }
     return cut < 0 ? end : cut;
@@ -139,6 +162,7 @@ static int trailer_split(const char *w, int from, int end,
 
 bool xprs_parse(const char *wire, int len, xprs_t *out)
 {
+    len = wire_end(wire, len);
     out->n = 0;
     out->old_order = false;
     if (len < 2 || len > XPRS_MAX_WIRE) return false;
@@ -203,6 +227,7 @@ bool xprs_is_type(const char *wire, int len, const char *type)
 
 const char *xprs_peek(const char *wire, int len, const char *key, int *vlen)
 {
+    len = wire_end(wire, len);
     if (vlen) *vlen = 0;
     int kl = key ? (int)strlen(key) : 0;
     if (!wire || kl == 0 || len < 2 || wire[0] != 't' || wire[1] != ':') return NULL;
@@ -670,6 +695,7 @@ xprs_reach_t xprs_scope_reach(const xprs_t *p)
 
 xprs_reach_t xprs_scope_reach_wire(const char *wire, int len)
 {
+    len = wire_end(wire, len);
     static const char k[] = " scope:";
     const int kl = (int)sizeof k - 1;
     for (int i = 0; i + kl <= len; i++) {
@@ -775,6 +801,7 @@ int xprs_append_via(const char *wire, int len, const char *self,
 int xprs_carry(const char *wire, int len, const char *self,
                char *out, int cap)
 {
+    len = wire_end(wire, len);
     if (len < 0 || len + 1 > cap) return -1;
     xprs_t p;
     int vl = 0;

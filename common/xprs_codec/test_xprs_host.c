@@ -195,6 +195,30 @@ int main(void)
         CHECK(strcmp(m, "another bug (when the cursor stops") == 0 &&
               strcmp(v, "X3PTZM,X3K9Y4,X333SM") == 0 && !xprs_get(&pp, "sig", NULL),
               "damaged part: m='%s' via='%s'", m, v);
+        {
+            /* A NUL ends the wire: the old copy after it is gone. */
+            char nb[XPRS_MAX_WIRE + 1];
+            int nl = snprintf(nb, sizeof nb, "%s via:X3PTZM,X3K9Y4,X333SM", clean);
+            int tl = snprintf(nb + nl + 1, sizeof nb - (size_t)nl - 1, "K9Y4,X333SM via:X3K9Y4");
+            int total = nl + 1 + tl;
+            char idn[XPRS_ID_LEN], vv[64];
+            xprs_t pn;
+            CHECK(xprs_parse(nb, total, &pn), "NUL copy parses");
+            xprs_id(&pn, idn);
+            xprs_get_str(&pn, "via", vv, sizeof vv);
+            CHECK(strcmp(idn, idc) == 0 && strcmp(vv, "X3PTZM,X3K9Y4,X333SM") == 0,
+                  "a NUL ends the wire: id %s via '%s'", idn, vv);
+            char cb[XPRS_MAX_WIRE + 1];
+            int cl = xprs_carry(nb, total, "X3AAAA", cb, sizeof cb);
+            CHECK(cl == nl && memchr(cb, 0, (size_t)cl) == NULL, "carried without the old tail (%d)", cl);
+        }
+        {
+            const char *vi = "t:message f:X1A ts:T n:1/4 m:received both normally, as soon vi via:X1V7L6";
+            xprs_t pv; char mv[80];
+            CHECK(xprs_parse(vi, (int)strlen(vi), &pv), "vi parses");
+            xprs_get_str(&pv, "m", mv, sizeof mv);
+            CHECK(strcmp(mv, "received both normally, as soon") == 0, "a cut via: before the next: '%s'", mv);
+        }
         const char *caps = "t:message f:X1A m:CQ CQ DE X3AAAA K";
         CHECK(xprs_parse(caps, (int)strlen(caps), &pp), "caps parses");
         xprs_get_str(&pp, "m", m, sizeof m);
