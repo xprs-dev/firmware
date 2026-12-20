@@ -1,6 +1,6 @@
 {
   "name": "XPRS SenseCAP Card Tracker T1000-E",
-  "version": "0.7.16",
+  "version": "0.7.17",
   "family": "nrf52",
   "app_base": 159744,
   "builds": [
