@@ -459,6 +459,19 @@ reuse potential.
 - **The switch** is kv `wc_pmh` (`0` for off).
 - The portal's `contract/conformance.py` holds the rule for both engines.
 
+## Opening files (common/xprs_common/xprs_fopen.c, 2026-12-20)
+
+- **Call `fopen()` as usual; the image links it through `__wrap_fopen`**
+  (`-Wl,--wrap=fopen` in xprs_common's CMakeLists.txt). A file whose
+  filesystem reports `st_blksize` over 1 KB (LittleFS: its 4 KB erase block)
+  gets a 512-byte stdio buffer instead of a 4 KB one. Do not add
+  `setvbuf()` at a call site for that, and do not bring a 4 KB stdio buffer
+  back with `setvbuf(f, NULL, _IOFBF, 4096)`: on the C3 a contiguous 4 KB block
+  is often missing (docs/esp32.md, "Every open file took 4 KB").
+- A read or write larger than 512 bytes bypasses the stdio buffer, so
+  reading in big pieces (serving a file) is not slowed down.
+- Host tests do not link the wrapper; they use the C library's `fopen()`.
+
 ## Logging on a hot path
 
 - **Feeding the task watchdog from code that may run on any task**: check

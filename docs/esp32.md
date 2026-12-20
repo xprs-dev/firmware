@@ -2437,6 +2437,34 @@ Gen-2 builds stay at the default optimisation; and **a new line in
 default only fills keys the generated file lacks. Delete the generated file
 when adding a default, and check the key in it afterwards.
 
+### Every open file took 4 KB (2026-12-20)
+
+newlib gives a FILE its buffer on the first read or write, sized from
+`fstat()`'s `st_blksize`, and esp_littlefs reports its erase block there:
+4096 bytes. The index keeps two segments open (8 KB held all the time), and
+every query and housekeeping pass opened more, each one a fresh 4 KB
+malloc. On the router-linked C3 X3K9Y4, with WiFi, Bluetooth and the index
+all up, a contiguous 4 KB block was often missing: 110 of 118 failed
+allocations in one run were exactly 4096 bytes, the lowest free heap was
+1.4 KB, and two attempts to keep Bluetooth's restart block failed because
+of them.
+
+`common/xprs_common/xprs_fopen.c` wraps `fopen()` at link time
+(`-Wl,--wrap=fopen`) and gives a file a 512-byte buffer when the filesystem
+asks for more than 1 KB. LittleFS caches underneath already, and reads
+larger than the buffer bypass it. The same board, the same LAN, 35 minutes:
+
+| | failed allocations | lowest free | Bluetooth stepped back |
+|---|---|---|---|
+| before (diagnostic run 1) | 426 (55 of them 4 KB) | 676 | -- |
+| before (run 3, with the Bluetooth valve) | 118 (110 of them 4 KB) | 1,408 | 3 |
+| with the wrapper | 0 | 3,924 | 0 |
+
+Free heap stayed between 24 and 35 KB, except during the
+`xprsindex_mail_count` pass (8 s with the store held). For the next allocation
+failure, read the size first: `alloc failed: N B` in the console names it,
+and a round number is usually a buffer somebody sized from a constant.
+
 ### One radio: BLE starves a weak WiFi link, and small segments fix it
 
 The bench C3 hears the router at -84 to -92 dBm (the e-paper board beside
