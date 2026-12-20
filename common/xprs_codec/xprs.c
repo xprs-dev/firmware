@@ -57,20 +57,85 @@ static bool via_ok(const char *v, int n)
     return true;
 }
 
-/* Where " <key>:<value>" ends the text [from, end) with a value [ok] accepts:
- * the offset of its space, or -1. */
-static int trailer_at(const char *w, int from, int end, const char *key,
-                      bool (*ok)(const char *, int))
+static int rank_of(const char *k, int kl);
+
+/* One word of what may follow the message: `via:` with its list or cut
+ * short (`v`, `vi`, `via`), or a piece of a callsign list (upper case,
+ * digits, commas, `-`, `/`). */
+static bool trailer_word(const char *t, int n)
 {
-    for (int j = end - 1; j >= from; j--) {
-        if (w[j] != ' ') continue;
-        if (j + 5 > end || memcmp(w + j + 1, key, 3) != 0 || w[j + 4] != ':') return -1;
-        return ok(w + j + 5, end - j - 5) ? j : -1;
+    if (n <= 0) return true;
+    if ((n == 1 && t[0] == 'v') || (n == 2 && !memcmp(t, "vi", 2)) ||
+        (n == 3 && !memcmp(t, "via", 3)))
+        return true;
+    int from = 0;
+    bool lower_ok = false;
+    if (n >= 4 && !memcmp(t, "via:", 4)) { from = 4; lower_ok = true; }
+    for (int i = from; i < n; i++) {
+        char c = t[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == ',' || c == '-' || c == '/' ||
+                  (lower_ok && c >= 'a' && c <= 'z');
+        if (!ok) return false;
     }
-    return -1;
+    return true;
 }
 
-static int rank_of(const char *k, int kl);
+/* Does [from, end) hold nothing but such words? */
+static bool only_trailer(const char *w, int from, int end)
+{
+    int i = from;
+    while (i < end) {
+        int e = i;
+        while (e < end && w[e] != ' ') e++;
+        if (!trailer_word(w + i, e - i)) return false;
+        i = e + 1;
+    }
+    return true;
+}
+
+/* The fields after the message (section 4): `sig:`, then `via:`. A packet
+ * is a list of fields and the message is m:'s value only. The boundary is
+ * the last ` sig:` of its own shape after which nothing but trailer is
+ * left, or, unsigned, the first ` via:` list after which nothing but
+ * trailer is left. What a broken copy leaves there (an earlier, longer
+ * copy's tail sent after the real end by a Bluetooth hop, Global
+ * 2026-12-20: `... sig:<s> via:X3PTZM,X3K9Y4,X333SM K9Y4,X333SM`) is
+ * dropped: the words stay the author's, the signature still verifies, and
+ * the identifier is the message's own. `via:` is the first list after the
+ * boundary (one slice; a relay appends its own). Returns the end of the
+ * message. Same rule as the core's XprsPacket._trailer and the page's
+ * xpTrailer. */
+static int trailer_split(const char *w, int from, int end,
+                         const char **sig, int *sig_len,
+                         const char **via, int *via_len)
+{
+    *sig = NULL; *via = NULL; *sig_len = 0; *via_len = 0;
+    while (end > from && (w[end - 1] == '\r' || w[end - 1] == '\n' || w[end - 1] == 0)) end--;
+    int cut = -1;
+    /* The last sig: of its own shape with only trailer after it. */
+    for (int j = end - 5; j >= from; j--) {
+        if (w[j] != ' ' || memcmp(w + j + 1, "sig:", 4) != 0) continue;
+        int vs = j + 5, ve = vs;
+        while (ve < end && w[ve] != ' ') ve++;
+        if (!sig_ok(w + vs, ve - vs) || !only_trailer(w, ve + 1, end)) continue;
+        *sig = w + vs; *sig_len = ve - vs; cut = j;
+        from = ve;   /* via: is looked for after the signature */
+        break;
+    }
+    /* The first via: list with only trailer from it to the end. */
+    for (int j = from; j + 5 < end; j++) {
+        if (w[j] != ' ' || memcmp(w + j + 1, "via:", 4) != 0) continue;
+        int vs = j + 5, ve = vs;
+        while (ve < end && w[ve] != ' ') ve++;
+        if (!via_ok(w + vs, ve - vs) || !only_trailer(w, j + 1, end)) continue;
+        *via = w + vs; *via_len = ve - vs;
+        if (cut < 0) cut = j;
+        break;
+    }
+    return cut < 0 ? end : cut;
+}
+
 
 bool xprs_parse(const char *wire, int len, xprs_t *out)
 {
@@ -88,13 +153,9 @@ bool xprs_parse(const char *wire, int len, xprs_t *out)
         if (i + 2 <= len && wire[i] == 'm' && wire[i + 1] == ':') {
             for (int k = 0; k < out->n; k++)
                 if (rank_of(out->f[k].key, out->f[k].klen) >= 2) out->old_order = true;
-            int mend = len;
-            const char *via = NULL, *sig = NULL;
-            int via_len = 0, sig_len = 0;
-            int at = trailer_at(wire, i + 2, mend, "via", via_ok);
-            if (at >= 0) { via = wire + at + 5; via_len = mend - at - 5; mend = at; }
-            at = trailer_at(wire, i + 2, mend, "sig", sig_ok);
-            if (at >= 0) { sig = wire + at + 5; sig_len = mend - at - 5; mend = at; }
+            const char *via, *sig;
+            int via_len, sig_len;
+            int mend = trailer_split(wire, i + 2, len, &sig, &sig_len, &via, &via_len);
             if (out->n + 1 + (sig ? 1 : 0) + (via ? 1 : 0) > XPRS_MAX_FIELDS) return false;
             xprs_field_t *f = &out->f[out->n++];
             f->key = wire + i; f->klen = 1;
@@ -152,17 +213,16 @@ const char *xprs_peek(const char *wire, int len, const char *key, int *vlen)
         if (end - i >= 2 && wire[i] == 'm' && wire[i + 1] == ':') {
             /* The message runs on; only sig: and via: follow it, read off
              * the end exactly as xprs_parse reads them. */
-            int mend = len, vs = -1, ve = 0;
-            int at = trailer_at(wire, i + 2, mend, "via", via_ok);
-            if (at >= 0) {
-                if (kl == 3 && memcmp(key, "via", 3) == 0) { vs = at + 5; ve = mend; }
-                mend = at;
-            }
-            at = trailer_at(wire, i + 2, mend, "sig", sig_ok);
-            if (at >= 0 && kl == 3 && memcmp(key, "sig", 3) == 0) { vs = at + 5; ve = mend; }
-            if (vs < 0) return NULL;
-            if (vlen) *vlen = ve - vs;
-            return wire + vs;
+            const char *via, *sig;
+            int via_len, sig_len;
+            trailer_split(wire, i + 2, len, &sig, &sig_len, &via, &via_len);
+            const char *v = NULL;
+            int n = 0;
+            if (kl == 3 && memcmp(key, "via", 3) == 0) { v = via; n = via_len; }
+            if (kl == 3 && memcmp(key, "sig", 3) == 0) { v = sig; n = sig_len; }
+            if (!v) return NULL;
+            if (vlen) *vlen = n;
+            return v;
         }
         if (end - i > kl && wire[i + kl] == ':' && memcmp(wire + i, key, (size_t)kl) == 0) {
             if (vlen) *vlen = end - i - kl - 1;

@@ -157,6 +157,49 @@ int main(void)
         CHECK(strcmp(m1, "meet me via: the bridge") == 0 && !xprs_get(&pt, "via", NULL),
               "a mention of via: is message text: '%s'", m1);
     }
+    {
+        /* Global, 2026-12-20: a Bluetooth hop sent an earlier copy's tail
+         * after the real end. The words stay the words, sig: and via: are
+         * their own fields, and the identifier is the clean copy's. */
+        const char *rs = "VT(J,>%l@j=%dDWfZk&mN$?kY<E^uYJCu?*Ng=42(ryI^o6oQ,ob4n3-mN6_";
+        char clean[XPRS_MAX_WIRE + 1], bad[XPRS_MAX_WIRE + 1];
+        snprintf(clean, sizeof clean, "t:message f:X1MCHJ ts:2026-12-20_04:28:03 r:7f69b2 "
+                 "m:i mean donating even a bit of storage / network is great sig:%s", rs);
+        char idc[XPRS_ID_LEN];
+        CHECK(xprs_id_of(clean, (int)strlen(clean), idc), "clean copy id");
+        const char *junks[] = { " via:X3PTZM,X3K9Y4,X333SM K9Y4,X333SM",
+                                " via:X3PTZM,X3K9Y4,X333SM K9Y4,X333SM via:X1V7L6",
+                                " via:X3PTZM,X3K9Y4,X333SM ,X1V7L6,X333SM",
+                                " via:X3PTZM,X3K9Y4,X333SM v" };
+        for (int k = 0; k < 4; k++) {
+            snprintf(bad, sizeof bad, "%s%s", clean, junks[k]);
+            xprs_t pb;
+            char m[96], sg[80], v[64], idb[XPRS_ID_LEN];
+            CHECK(xprs_parse(bad, (int)strlen(bad), &pb), "damaged copy parses");
+            xprs_get_str(&pb, "m", m, sizeof m); xprs_get_str(&pb, "sig", sg, sizeof sg);
+            xprs_get_str(&pb, "via", v, sizeof v);
+            CHECK(strcmp(m, "i mean donating even a bit of storage / network is great") == 0 &&
+                  strcmp(sg, rs) == 0 && strcmp(v, "X3PTZM,X3K9Y4,X333SM") == 0,
+                  "junk %d: m='%s' sig='%s' via='%s'", k, m, sg, v);
+            xprs_id(&pb, idb);
+            CHECK(strcmp(idb, idc) == 0, "junk %d: id %s, clean %s", k, idb, idc);
+            int vl = 0;
+            const char *pv = xprs_peek(bad, (int)strlen(bad), "sig", &vl);
+            CHECK(pv && vl == (int)strlen(rs), "junk %d: peek sig", k);
+        }
+        const char *part = "t:message f:X1MCHJ ts:2026-12-20_04:27:18 n:1/2 m:another bug (when "
+                           "the cursor stops via:X3PTZM,X3K9Y4,X333SM ,X1V7L6,X333SM";
+        xprs_t pp; char m[96], v[64];
+        CHECK(xprs_parse(part, (int)strlen(part), &pp), "damaged part parses");
+        xprs_get_str(&pp, "m", m, sizeof m); xprs_get_str(&pp, "via", v, sizeof v);
+        CHECK(strcmp(m, "another bug (when the cursor stops") == 0 &&
+              strcmp(v, "X3PTZM,X3K9Y4,X333SM") == 0 && !xprs_get(&pp, "sig", NULL),
+              "damaged part: m='%s' via='%s'", m, v);
+        const char *caps = "t:message f:X1A m:CQ CQ DE X3AAAA K";
+        CHECK(xprs_parse(caps, (int)strlen(caps), &pp), "caps parses");
+        xprs_get_str(&pp, "m", m, sizeof m);
+        CHECK(strcmp(m, "CQ CQ DE X3AAAA K") == 0, "capitals stay words: '%s'", m);
+    }
     int l2 = xprs_append_via(hop1, l1, "CT1ABC-9", hop2, sizeof hop2);
     CHECK(l2 > 0, "hop2 append failed");
     int l3 = xprs_append_via(hop2, l2, "X3RLY7", hop3, sizeof hop3);
