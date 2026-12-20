@@ -1,6 +1,6 @@
 {
   "name": "XPRS M5Stack Core",
-  "version": "0.7.15",
+  "version": "0.7.16",
   "new_install_prompt_erase": true,
   "builds": [
     {
