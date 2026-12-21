@@ -142,6 +142,7 @@ static uint32_t heap_floor(void);   /* the board's, or the default above */
 
 
 #include "xprs_auth.h"
+#include "xlease.h"
 #include "xprs_ota.h"
 #include "xprs_hotspot.h"
 #include "xprs_power.h"
@@ -271,9 +272,31 @@ static bool is_self(const char *call)
  * has asked about for longest go (peerkey_slot_for) instead of refusing
  * every newcomer -- which is what the 33rd hotspot visitor used to get: a
  * 409 on /api/session for as long as the station stayed up. */
-static struct peerkey_s { char call[XPRS_CALL_LEN]; uint8_t pub[32]; uint32_t used_s; } *s_peers;  /* [PEERKEYS_MAX] */
+/* lday: the day (Unix days, low 16 bits) this key's lease was last written
+ * down, so a holder re-airing its identity every half hour costs the file
+ * one write a day and no read in between. */
+static struct peerkey_s { char call[XPRS_CALL_LEN]; uint8_t pub[32]; uint32_t used_s; uint16_t lday; } *s_peers;  /* [PEERKEYS_MAX] */
 static int peerkey_slot_for(const char *call);      /* with api_is_owner, below */
 static int s_peers_n;
+
+/* XPRS.md 6.4.2: who holds a callsign. The table above is what this station
+ * is using; the leases behind it are a file (xprs_auth/xlease.c), the
+ * authority when an identity arrives and what survives a restart. A key
+ * evicted from the table keeps its lease: the next newcomer under that
+ * callsign is still refused. */
+#define LEASES_PATH "/idx/leases.txt"
+#ifdef CONFIG_SPIRAM
+#define LEASES_MAX 512
+#else
+#define LEASES_MAX 128
+#endif
+static uint32_t s_lease_refused, s_lease_taken;
+
+static uint32_t lease_now(void)
+{
+    time_t t = time(NULL);
+    return t > 1700000000 ? (uint32_t)t : 0;
+}
 
 static const uint8_t *peer_key(const char *call)
 {
@@ -284,6 +307,64 @@ static const uint8_t *peer_key(const char *call)
         }
     }
     return NULL;
+}
+
+/* [call] signs with [pub]: its row, replaced if it had one. [used_s] 0 is a
+ * key restored from the leases at boot, the first a newcomer displaces. */
+static int peer_store(const char *call, const uint8_t pub[32], uint32_t used_s)
+{
+    int row = -1;
+    for (int i = 0; i < s_peers_n; i++)
+        if (strcasecmp(s_peers[i].call, call) == 0) { row = i; break; }
+    if (row < 0) row = peerkey_slot_for(call);
+    if (row < 0) return -1;               /* full of keys worth more than this one */
+    snprintf(s_peers[row].call, sizeof s_peers[0].call, "%s", call);
+    memcpy(s_peers[row].pub, pub, 32);
+    s_peers[row].used_s = used_s;
+    s_peers[row].lday = 0;
+    return row;
+}
+
+static void peer_forget(const char *call)
+{
+    for (int i = 0; i < s_peers_n; i++) {
+        if (strcasecmp(s_peers[i].call, call) != 0) continue;
+        s_peers[i] = s_peers[--s_peers_n];
+        return;
+    }
+}
+
+/* After a restart the table is empty and the first speaker would win again:
+ * the keys the leases name go back in (used_s 0, so a newcomer displaces
+ * them first and the newest leases, last in the file, stay), and hub1 is
+ * pinned to its own key. Once, when /idx is up. */
+static void lease_seed_one(const char *call, const uint8_t pub[32],
+                           uint32_t last, void *ctx)
+{
+    (void)last; (void)ctx;
+    peer_store(call, pub, 0);
+}
+
+static void lease_seed(void)
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    int n = xlease_each(LEASES_PATH, lease_now(), lease_seed_one, NULL);
+    peer_store(XLEASE_PRIMARY_CALL, XLEASE_PRIMARY_PUB, 0);
+    ESP_LOGI(TAG, "callsign leases: %d read back, %d keys in the table", n, s_peers_n);
+}
+
+/* Does [npub] decode to a key other than the one held for [call]? */
+static bool not_the_holder(const char *call, const char *npub)
+{
+    const uint8_t *held = peer_key(call);
+    if (!held) return false;
+    char hrp[8];
+    uint8_t data[64];
+    size_t dlen = sizeof data;
+    if (bech32_decode(npub, hrp, data, &dlen) != ESP_OK || dlen != 32) return false;
+    return memcmp(held, data, 32) != 0;
 }
 
 /* Verified against the very key it publishes: a station claiming a key must
@@ -315,7 +396,14 @@ static void identity_heard(const xprs_t *p, const char *wire, int len)
     char call[XPRS_CALL_LEN], npub[80];
     if (!xprs_get_str(p, "f", call, sizeof call)) return;
     if (!xprs_get_str(p, "k", npub, sizeof npub)) return;
-    if (strncmp(npub, "npub1", 5) != 0 || peer_key(call)) return;
+    if (strncmp(npub, "npub1", 5) != 0) return;
+    /* Another key under a callsign this station holds a key for: refused
+     * here, at the cost of a decode (6.4.2). The holder itself is let
+     * through: its lease moves forward once a day (identity_apply). */
+    if (not_the_holder(call, npub)) {
+        s_lease_refused++;
+        return;
+    }
     if (len <= 0 || len > XPRS_MAX_WIRE) return;
     for (int i = 0; i < IDENT_SLOTS; i++) {
         if (s_ident[i].pending) continue;
@@ -335,17 +423,35 @@ static void identity_apply(int slot)
     if (!xprs_parse(s_ident[slot].wire, s_ident[slot].len, &p)) return;
     if (!xprs_get_str(&p, "f", call, sizeof call)) return;
     if (!xprs_get_str(&p, "k", npub, sizeof npub)) return;
-    if (peer_key(call)) return;
 
     char hrp[8];
     uint8_t data[64];
     size_t dlen = sizeof data;
     if (bech32_decode(npub, hrp, data, &dlen) != ESP_OK) return;
     if (dlen != 32 || strcmp(hrp, "npub") != 0) return;
-    /* An X1 to X4 callsign derives from its key (section 3), so one that
-     * does not is somebody else's key under this name: first speaker wins
-     * in this table, and the first speaker must not be a squatter. */
-    if (call[0] == 'X' && call[1] >= '1' && call[1] <= '4' &&
+    char gave[XPRS_CALL_LEN];
+    const uint32_t now = lease_now();
+    const uint8_t *held = peer_key(call);
+    if (held) {
+        if (memcmp(held, data, 32) != 0) return;     /* counted when heard */
+        /* The holder heard again: its lease moves forward, written down at
+         * most once a day (no signature check: at worst a replay of its
+         * own identity, which says the same thing). */
+        for (int i = 0; i < s_peers_n; i++) {
+            if (strcasecmp(s_peers[i].call, call) != 0) continue;
+            uint16_t day = (uint16_t)(now / 86400u);
+            if (now && s_peers[i].lday != day && xlease_leased(call)) {
+                xlease_claim(LEASES_PATH, call, data, now, LEASES_MAX, gave, sizeof gave);
+                s_peers[i].lday = day;
+            }
+            break;
+        }
+        return;
+    }
+    /* An X1 to X4 or X6 callsign derives from its key (section 3), so one
+     * that does not is somebody else's key under this name: first speaker
+     * wins, and the first speaker must not be a squatter. */
+    if (call[0] == 'X' && call[1] >= '1' && call[1] <= '6' && call[1] != '5' &&
         !xauth_call_matches_npub(call, npub)) {
         ESP_LOGW(TAG, "%s published a key it does not derive from", call);
         return;
@@ -354,11 +460,30 @@ static void identity_apply(int slot)
         ESP_LOGW(TAG, "%s does not sign for the key it published", call);
         return;
     }
-    int row = peerkey_slot_for(call);
-    if (row < 0) return;                  /* full of keys worth more than this one */
-    snprintf(s_peers[row].call, sizeof s_peers[0].call, "%s", call);
-    memcpy(s_peers[row].pub, data, 32);
-    s_peers[row].used_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    /* 6.4.2: the first key heard holds the callsign for a year after it was
+     * last heard, whatever this station's table has room for. */
+    if (xlease_leased(call)) {
+        uint8_t holder[32];
+        if (xlease_check(LEASES_PATH, call, data, now, holder) == XLEASE_OTHER) {
+            s_lease_refused++;
+            ESP_LOGW(TAG, "%s is held by another key: its identity is refused (6.4.2)",
+                     call);
+            /* The holder's key back in the table: its packets verify, and
+             * the newcomer's signed ones fail and are not kept. */
+            peer_store(call, holder, (uint32_t)(esp_timer_get_time() / 1000000));
+            return;
+        }
+        if (xlease_claim(LEASES_PATH, call, data, now, LEASES_MAX, gave, sizeof gave))
+            s_lease_taken++;
+        if (gave[0]) {
+            /* One X1 (X2, X3, X4, X6) per key: the new one replaces the old. */
+            peer_forget(gave);
+            ESP_LOGI(TAG, "%s gave up %s for %s", npub, gave, call);
+        }
+    }
+    int row = peer_store(call, data, (uint32_t)(esp_timer_get_time() / 1000000));
+    if (row < 0) return;
+    s_peers[row].lday = (uint16_t)(now / 86400u);
     ESP_LOGI(TAG, "learned %s signs with %02x%02x%02x%02x...", call,
              data[0], data[1], data[2], data[3]);
 }
@@ -7884,6 +8009,11 @@ static void ui_render(void)
              "Public keys learned from identity packets; they verify "
              "signatures and address private traffic.");
 
+        snprintf(val, sizeof val, "%lu", (unsigned long)s_lease_refused);
+        NROW("Impostors", val,
+             "Identities refused because another key holds the callsign "
+             "(XPRS 6.4.2).");
+
         NROW("IP", s_ip_str[0] ? s_ip_str : "none",
              s_ip_str[0] ? "Address on the local WiFi network."
                          : "No WiFi address yet.");
@@ -9949,6 +10079,19 @@ static bool one_wire_collect(const xprsidx_rec_t *rec, void *ctx)
     return false;
 }
 
+/* 6.4.2: an identity naming a key that does not hold its callsign (kept
+ * before the holder was known) is not handed on to anybody who asks. */
+static bool impostor_identity(const char *wire, int len)
+{
+    if (len < 12 || memcmp(wire, "t:identity ", 11) != 0) return false;
+    xprs_t p;
+    char call[XPRS_CALL_LEN], npub[80];
+    if (!xprs_parse(wire, len, &p)) return false;
+    if (!xprs_get_str(&p, "f", call, sizeof call)) return false;
+    if (!xprs_get_str(&p, "k", npub, sizeof npub)) return false;
+    return not_the_holder(call, npub);
+}
+
 static bool hist_collect(const xprsidx_rec_t *rec, void *ctx)
 {
     (void)ctx;
@@ -9958,6 +10101,7 @@ static bool hist_collect(const xprsidx_rec_t *rec, void *ctx)
     if (rec->flags & XI_F_OUTRANGE) return true;
     if (!xprs_reach_admits(xprs_scope_reach_wire(rec->wire, rec->len), s_page->reach))
         return true;
+    if (impostor_identity(rec->wire, rec->len)) return true;
     if (s_page->n >= HIST_PAGE) { s_page->more = true; return false; }
     memcpy(s_page->wire[s_page->n], rec->wire, rec->len);
     s_page->wire[s_page->n][rec->len] = 0;
@@ -10877,6 +11021,7 @@ static void idx_task(void *arg)
                                            : "the boot check found the volume damaged");
         xprsindex_set_own(s_index, s_call);
         xprsindex_set_mine(s_index, idx_is_ours);
+        lease_seed();
         /* The FAT partition is ~11 MB here; leave room for the log + stats.
          * An always-on station sizes to the volume instead -- which on a board whose
          * archive is internal flash is barely more, and that IS the finding:
@@ -12062,6 +12207,7 @@ named_done:
             idx_note_format(s_wipe_why, 0);
         xprsindex_set_own(s_index, s_call);
         xprsindex_set_mine(s_index, idx_is_ours);
+        lease_seed();
         /* The FAT partition is ~11 MB here; leave room for the log + stats.
          * An always-on station sizes to the volume instead -- which on a board whose
          * archive is internal flash is barely more, and that IS the finding:
@@ -12340,6 +12486,8 @@ static int peerkey_slot_for(const char *call)
         if (cu_find(s_peers[i].call, false)) continue;
         if (s_index && xprsindex_serves(s_index, s_peers[i].call)) continue;
         if (api_is_owner(s_peers[i].call)) continue;
+        /* hub1, the primary directory (6.4.2), stays pinned. */
+        if (strcasecmp(s_peers[i].call, XLEASE_PRIMARY_CALL) == 0) continue;
         if (slot < 0 || s_peers[i].used_s < s_peers[slot].used_s) slot = i;
     }
     if (slot >= 0)

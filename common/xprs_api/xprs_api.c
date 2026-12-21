@@ -26,6 +26,7 @@
 #include "xprsindex.h"
 #include "xprs.h"
 #include "xprs_core.h"
+#include "bech32.h"
 #include <time.h>
 
 /* The API server's stack (the hotspot page rides it too). A board overrides
@@ -266,6 +267,31 @@ typedef struct {
     size_t picked_n, picked_cap;
 } hist_ctx_t;
 
+/* XPRS.md 6.4.2: an identity whose k: is not the key this station holds for
+ * its callsign is an impostor's binding and is not handed on. Found without
+ * a parse (this runs on the httpd task, see the scope check below). */
+static bool hist_impostor(const xprsidx_rec_t *rec)
+{
+    if (!s_cfg->peer_key || strcmp(xprsidx_type_name(rec->type), "identity") != 0)
+        return false;
+    const uint8_t *held = s_cfg->peer_key(rec->from);
+    if (!held) return false;
+    const char *w = rec->wire, *end = rec->wire + rec->len;
+    for (const char *s = w; s + 8 < end; s++) {
+        if (s[0] != ' ' || s[1] != 'k' || s[2] != ':') continue;
+        char npub[80];
+        size_t n = 0;
+        for (s += 3; s < end && *s != ' ' && n + 1 < sizeof npub; s++) npub[n++] = *s;
+        npub[n] = 0;
+        char hrp[8];
+        uint8_t data[64];
+        size_t dlen = sizeof data;
+        if (bech32_decode(npub, hrp, data, &dlen) != ESP_OK || dlen != 32) return false;
+        return memcmp(held, data, 32) != 0;
+    }
+    return false;
+}
+
 /* One row of the answer into s_api_buf: its length, or -1 when this asker
  * is not served the record. */
 /* %XX and + in a query value, in place (httpd_query_key_value hands the
@@ -288,6 +314,7 @@ static void pct_decode(char *s)
 static int hist_row(const xprsidx_rec_t *rec, hist_ctx_t *c)
 {
     bool own = rec->flags & XI_F_OUTGOING;
+    if (hist_impostor(rec)) return -1;
     /* Told at an earlier ask (spec/API-HTTP.md, `after`): records are
      * numbered as they are filed. */
     if (c->has_after && rec->index <= c->after) return -1;

@@ -424,6 +424,14 @@ reuse potential.
   packet signing rule (sig over the line without `sig:`/`via:`, placed
   before `m:`); reuse those three for any tool that signs packets outside
   the app.
+- **`xlease`** (`common/xprs_auth/xlease.c`) -- which key holds a callsign
+  (XPRS.md 6.4.2): the first key heard, for a year after it was last heard,
+  one X1/X2/X3/X4/X6 per key, X5 nobody's, hub1 (`X3N5K5`) pinned. A text
+  file rewritten line by line through a `.tmp` (no RAM, asked only when an
+  identity arrives): the pattern for any small persistent table on a C3
+  that is read rarely. Host test `test_xlease_host.sh`. The station keeps
+  the keys it uses in `s_peers` (`peer_store`, `peer_forget`); the file is
+  the authority behind it and is read back into it at boot (`lease_seed`).
 | `xwc` (`common/xprs_webchat`) | the web chat's station API rules in plain C (XPRS.md 10.10): sessions by a signed nonce, an administrator claimed from the network, a `t:moderate` record replayed into rosters (10.4), hosted `X5` rooms with keys the station holds (`kind` chat, forum, or a collection -- gallery, music, library, one set of rules: `forum_shape()` is the `t:blog` shape check, and `xwc_topics_begin/row/end` the topic index of a forum or gallery room, a fold fed row by row so the host keeps its own archive and the fold's tables live only for one answer), the alert policy. Host-tested (`test_xwc_host.sh`; `sh test_xwc_host.sh san` for the sanitizers, or `valgrind /tmp/test_xwc` where ASan cannot map its shadow, as on the Pi -- both clean 2026-11-06); the httpd glue is `xprs_api/xapi_wc.c`. Any board that serves the page gets the whole API by linking it; a station with another server reuses the engine behind its own handlers |
 | `xapi_wc_local()` | whether an httpd request's peer is on the station's own network (private IPv4 and IPv6 ranges, v4-mapped too) |
 | the `xapi_gate_fn` on `xprs_api_send_handler` | a hook between "the wire parses" and "air it": refuse (a status and a reason), handle it here, or let it go. The web chat engine is its first user; an owner policy is the next |
