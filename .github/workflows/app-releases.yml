@@ -1,0 +1,59 @@
+name: sign app releases
+
+# The XPRS app releases, signed with the same publisher key and the same C
+# signer as the firmware folder (release.yml), so the servers can pass a
+# release among themselves and believe it because this key signed it
+# (app docs/updates.md 4.1).
+#
+# It reads the app feed (xprs.dev/updates/stable.json and beta.json, written
+# by the site's sync), signs one description per release file
+# (tools/scripts/sign_app_releases.py) and commits docs/app-releases.json,
+# served at xprs.dev/firmware/docs/app-releases.json. The site's sync copies
+# the descriptions into the feed. A run over an unchanged feed commits
+# nothing, so the schedule costs a minute of CI an hour.
+#
+# The key is the repository secret XPRS_PUBLISHER_NSEC, as for the firmware.
+
+on:
+  schedule:
+    - cron: '20 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-app-releases
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign the app releases
+        env:
+          XPRS_PUBLISHER_NSEC: ${{ secrets.XPRS_PUBLISHER_NSEC }}
+        run: |
+          sudo apt-get install -y -qq libssl-dev >/dev/null
+          python3 tools/scripts/sign_app_releases.py
+      - name: Commit the signatures to main
+        run: |
+          git config user.name "xprs-release"
+          git config user.email "release@xprs.dev"
+          cp docs/app-releases.json "$RUNNER_TEMP/app-releases.json"
+          # A firmware release may push meanwhile: lay the file on the newest
+          # main and try again (the checkout is shallow, so no rebase).
+          for try in 1 2 3; do
+            git fetch -q --depth 1 origin main
+            git reset -q --hard FETCH_HEAD
+            cp "$RUNNER_TEMP/app-releases.json" docs/app-releases.json
+            git add docs/app-releases.json
+            if git diff --cached --quiet; then
+              echo "no change"
+              exit 0
+            fi
+            git commit -q -m "app releases: signed $(jq -r '.tags | join(", ")' docs/app-releases.json)"
+            git push -q origin HEAD:main && exit 0
+          done
+          exit 1
