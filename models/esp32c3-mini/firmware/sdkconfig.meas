@@ -1,0 +1,2 @@
+# measurement only: the task facility feeds `cfg tasks`
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y

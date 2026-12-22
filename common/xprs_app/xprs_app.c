@@ -14037,11 +14037,13 @@ void xapp_run(const xapp_board_t *board)
      * idle unless config.ini names an rns_hub). Wires it carries land in
      * seen_note like every radio's, and idx_air answers on it. */
     xprsrns_init(on_rns);
+    heap_mark("after reticulum");
     /* And the visitor API on links to it (spec/API-HTTP.md, "The same API
      * over a Reticulum link"): a browser reaches this station through a
      * gateway at https://xprs.dev/in/<callsign>. Each call is made to our
      * own httpd over the loopback, so only where that runs. */
     if (xprs_api_httpd() && !xcfg_long_range()) xapi_rns_start();
+    heap_mark("after api over reticulum");
 
 
     /* 6 KB, not 3: once a minute this task calls air_identity(), and signing
@@ -14065,6 +14067,7 @@ void xapp_run(const xapp_board_t *board)
      * (measured on the e-paper board, 2026-09-11). */
     if (xTaskCreate(inet_probe_task, "inet", XPRS_STACK_INET, NULL, 1, NULL) != pdPASS)
         ESP_LOGE(TAG, "inet task did not start: no internet probe, no time zone");
+    heap_mark("after status and inet tasks");
 
 
     /*
@@ -14146,6 +14149,7 @@ void xapp_run(const xapp_board_t *board)
                                            XPRS_WORK_CORE))
             ESP_LOGE(TAG, "console task failed to start: no serial console");
     }
+    heap_mark("after console");
 
     /* The station's LAN face: AFTER the screen, but no longer INSIDE it.
      *
@@ -14174,6 +14178,7 @@ void xapp_run(const xapp_board_t *board)
          * up -- easier to test, and a station without the hotspot is still
          * a chat server for its network. */
         if (xprs_api_httpd()) xprs_hotspot_serve_page(xprs_api_httpd());
+    heap_mark("after chat page");
         if (xcfg_get_bool("ap_on", true) && xprs_api_httpd()) {
             char ssid[33];
             hotspot_name(ssid, sizeof ssid);
