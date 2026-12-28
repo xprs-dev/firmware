@@ -896,7 +896,10 @@ static void test_declarations(const char *dir)
           "an unsigned declaration was consumed (%s)", hold);
 
     /* Verified and open-ended: home stations all year. */
-    snprintf(w, sizeof w, "t:mailbox f:X1GOOD ts:2026-08-08_14:26:40 hold:X3RLY7,X3ARC1 sig:aaa");
+    /* `archive:` is the key (XPRS.md 9.12) and is taken when both are there;
+     * `hold:` alone, as the declarations below, is read as before. */
+    snprintf(w, sizeof w, "t:mailbox f:X1GOOD ts:2026-08-08_14:26:40 hold:X3OLD1 "
+                          "archive:X3RLY7,X3ARC1 sig:aaa");
     CHECK(xprsindex_add(st, w, (int)strlen(w), 0, false, 0), "declaration refused");
     CHECK(xprsindex_holders_for(st, "X1GOOD", 1800000000u, hold, sizeof hold) == 2 &&
           strcmp(hold, "X3RLY7,X3ARC1") == 0, "holders: %s", hold);

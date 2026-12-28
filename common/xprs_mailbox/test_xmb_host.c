@@ -63,6 +63,19 @@ static void test_basic(void)
     CHECK(xmb_hold(&m, w, n, 3, 0) >= 0, "held as class 3");
     CHECK(xmb_count(&m, "X1BBBB") == 2 && xmb_count(&m, NULL) == 2, "counted");
 
+    /* `archive:` is the key since 2026-12-28, `hold:` its earlier name: a
+     * declaration is read under either, and with both in one packet. */
+    const char *da = "t:mailbox f:X1EEEE ts:2026-12-28_12:00:00 archive:X3HOME,X2CARD sig:x";
+    CHECK(xmb_decl(&m, da, (int)strlen(da), "X2CARD", 0), "a declaration under archive: is kept");
+    n = mail(w, "X1CCCC", "X1EEEE", 7, NULL);
+    CHECK(xmb_class(&m, w, n, "X2CARD", false, 0) == 3, "and its mail is class 3");
+    const char *db = "t:mailbox f:X1FFFF ts:2026-12-28_12:00:00 hold:X3HOME,X2CARD archive:X3HOME,X2CARD sig:x";
+    CHECK(xmb_decl(&m, db, (int)strlen(db), "X2CARD", 0), "both keys in one packet");
+    n = mail(w, "X1CCCC", "X1FFFF", 8, NULL);
+    CHECK(xmb_class(&m, w, n, "X2CARD", false, 0) == 3, "class 3 too");
+    const char *dc = "t:mailbox f:X1GGGG ts:2026-12-28_12:00:00 archive:X3HOME sig:x";
+    CHECK(!xmb_decl(&m, dc, (int)strlen(dc), "X2CARD", 0), "one that does not name us is not");
+
     int out[3];
     int k = xmb_due(&m, "X1BBBB", 1000, 0, out, 3);
     CHECK(k == 2, "both due on sighting");

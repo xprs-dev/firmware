@@ -399,7 +399,10 @@ bool xmb_decl(xmb_t *m, const char *wire, int len, const char *self, uint32_t no
         }
         return false;
     }
-    if (!field(&p, "hold", &v, &n) || !list_has(v, n, self)) return false;
+    /* The archives the declaration names: `archive:`, or `hold:`, the
+     * key's earlier name, in a packet that has only that (XPRS.md 9.12). */
+    if (!field(&p, "archive", &v, &n) && !field(&p, "hold", &v, &n)) return false;
+    if (!list_has(v, n, self)) return false;
     xmb_slot_t probe;
     memset(&probe, 0, sizeof probe);
     probe.kind = XMB_K_DECL;

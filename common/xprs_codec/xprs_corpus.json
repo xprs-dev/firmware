@@ -60,6 +60,11 @@
 "id": "7108b6"
 },
 {
+"wire": "t:message f:alice@example.org d:X1QZ3N ts:2026-12-21_16:04:00 zmid:em1a2b3c4d5e6f7a8b x:pQ4m9xT2vB8kR via:X3N5K5",
+"bytes": null,
+"id": "d08789"
+},
+{
 "wire": "t:message f:X1QZ3N d:LISBOA ts:2026-08-08_14:26:40 m:net starts in ten minutes sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK via:X3DCK0",
 "bytes": null,
 "id": "399227"
@@ -605,9 +610,19 @@
 "id": "9cdd58"
 },
 {
-"wire": "t:mailbox f:X1QZ3N ts:2026-08-08_14:26:40 hold:X3RLY7,X32DVA sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
-"bytes": 125,
-"id": "d2ab0b"
+"wire": "t:message f:TG512345678 d:X5A3F2 ts:2026-12-19_08:10:00 zmid:6022650135-41 m:the field test starts at nine via:X2KARMA",
+"bytes": 118,
+"id": "7684db"
+},
+{
+"wire": "t:mailbox f:X1QZ3N ts:2026-08-08_14:26:40 hold:X3RLY7,X32DVA archive:X3RLY7,X32DVA sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": 147,
+"id": "f3ed8c"
+},
+{
+"wire": "t:mailbox f:X1QZ3N ts:2026-08-08_14:26:40 archive:X3RLY7,X32DVA sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": 128,
+"id": "4027d7"
 },
 {
 "wire": "t:mailbox f:X1QZ3N ts:2026-08-08_14:26:40 hold:X3RLY7,X32DVA,CT1ABC-9 until:2026-09-08_00:00:00 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
@@ -645,39 +660,49 @@
 "id": "ac7484"
 },
 {
-"wire": "t:identity f:X5A3F2 ts:2026-08-08_14:26:40 k:npub1qz3n7fu9j9uenmyva7ha6x9eqwymytv2847ccv4vxdmn45y50q7h7k5f nick:lisboa-net sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
-"bytes": 187,
-"id": "37defc"
+"wire": "t:identity f:X5A3F2 ts:2026-08-08_14:26:40 k:npub1qz3n7fu9j9uenmyva7ha6x9eqwymytv2847ccv4vxdmn45y50q7h7k5f nick:lisboa-net hold:X3RLY7,X3DCK0 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": 206,
+"id": "ba444a"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_14:26:40 grant:X5K2M9 role:sub sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:identity f:X5A3F2 ts:2026-08-08_14:26:41 k:npub1qz3n7fu9j9uenmyva7ha6x9eqwymytv2847ccv4vxdmn45y50q7h7k5f nick:Health_-_Natural_food_and_medicine sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": 211,
+"id": "5b6be5"
+},
+{
+"wire": "t:identity f:X5A3F2 ts:2026-11-23_14:00:00 k:npub1rd89m3xk2v0q8yh4w6zv9cut2l5gsn7e0fpj3dqa8r6hk4yxt9ws2mz7qv nick:lisboa-net hold:X3RLY7,X3N5K5 lx:5463d9bc93aebda57d1f704a3cfbee80 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": 244,
+"id": "4cc1e2"
+},
+{
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_14:26:40 grant:X5K2M9 role:sub sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 138,
-"id": "be8782"
+"id": "650f10"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_14:26:40 grant:X5K2M9,X5T4WD role:sub sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_14:26:40 grant:X5K2M9,X5T4WD role:sub sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 145,
-"id": "0c4c95"
+"id": "fb93a8"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_14:26:40 revoke:X5K2M9 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_14:26:40 revoke:X5K2M9 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 130,
-"id": "bdf42e"
+"id": "428879"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_14:26:40 grant:X1RD89,X32DVA sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_14:26:40 grant:X1RD89,X32DVA sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 136,
-"id": "49b9c0"
+"id": "143c18"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_14:26:40 grant:X32DVA role:mod until:2027-02-08_00:00:00 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_14:26:40 grant:X32DVA role:mod until:2027-02-08_00:00:00 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 164,
-"id": "371e59"
+"id": "43c5e8"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_14:26:40 revoke:X1PZ4Q sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_14:26:40 revoke:X1PZ4Q sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 130,
-"id": "1054e9"
+"id": "343c6c"
 },
 {
 "wire": "t:moderate f:X32DVA d:X5A3F2 ts:2026-08-08_14:26:40 revoke:X1PZ4Q until:2026-08-15_00:00:00 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
@@ -690,9 +715,9 @@
 "id": "2f5574"
 },
 {
-"wire": "t:identity f:X5A3F2 ts:2026-11-23_14:00:00 k:npub1... nick:Gulf lx:5463d9bc93aebda57d1f704a3cfbee80 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:identity f:X5A3F2 ts:2026-11-23_14:00:00 k:npub1rd89m3xk2v0q8yh4w6zv9cut2l5gsn7e0fpj3dqa8r6hk4yxt9ws2mz7qv nick:Gulf lx:5463d9bc93aebda57d1f704a3cfbee80 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": null,
-"id": "098cc6"
+"id": "44f658"
 },
 {
 "wire": "t:moderate f:X1RD89 d:X5A3F2 ts:2026-08-08_14:26:40 r:9f2c1a accept:member sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
@@ -710,9 +735,9 @@
 "id": "19b015"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_14:26:40 revoke:X32DVA since:2026-08-01_00:00:00 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_14:26:40 revoke:X32DVA since:2026-08-01_00:00:00 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 156,
-"id": "7f83f8"
+"id": "1cb188"
 },
 {
 "wire": "t:moderate f:X32DVA d:X5A3F2 ts:2026-08-08_15:02:11 edit:89a9c8 m:[address removed by a moderator] sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
@@ -725,9 +750,9 @@
 "id": "2454aa"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:2026-08-08_16:00:00 state:closed sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-08-08_16:00:00 state:closed sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": 129,
-"id": "fe0e24"
+"id": "27221d"
 },
 {
 "wire": "t:moderate f:X32DVA d:X5A3F2 ts:2026-08-09_09:00:00 state:open sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
@@ -735,9 +760,19 @@
 "id": "cda667"
 },
 {
-"wire": "t:message f:X5A3F2 d:X1RD89 ts:2026-08-08_14:40:00 x:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:2026-11-23_09:00:00 r:5d10c7 grant:X1RD89 role:admin sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": 149,
+"id": "4180e7"
+},
+{
+"wire": "t:moderate f:X1RD89 d:X5A3F2 ts:2026-11-23_09:12:30 r:e2a41b accept:admin sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": 138,
+"id": "356713"
+},
+{
+"wire": "t:message f:X1QZ3N d:X1RD89 ts:2026-08-08_14:40:00 x:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": null,
-"id": "e150ca"
+"id": "305afb"
 },
 {
 "wire": "t:message f:X1RD89 d:X5A3F2 ts:2026-08-08_14:41:00 x:<sealed> sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
@@ -1205,6 +1240,11 @@
 "id": "18e5af"
 },
 {
+"wire": "t:command f:X3ARC1 d:X3ARC2 ts:2026-12-19_21:00:00 cmd:history kind:message since:2026-12-19_20:00:00 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+"bytes": null,
+"id": "389908"
+},
+{
 "wire": "t:command f:X3ARC1 d:X3ARC2 ts:2026-08-20_08:30:00 cmd:history since:2026-08-20_06:12:44 sig:KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
 "bytes": null,
 "id": "8f4ad0"
@@ -1398,6 +1438,11 @@
 "wire": "t:observation f:X1SHIP pos:38.7012,-9.1523 spd:12kt odometer:15420nmi lifetime:210day ts:2026-08-13_10:00:00",
 "bytes": 108,
 "id": "4f6008"
+},
+{
+"wire": "t:observation f:X3SQS6 link:lora kind:heltec-v3 peers:2 hears:X1QZ3N,X3RLY7",
+"bytes": null,
+"id": "75b999"
 },
 {
 "wire": "t:observation f:X3WX01 pos:38.7223,-9.1393 dose:0.14uSv/h ts:2026-08-13_10:00:00",
@@ -1610,9 +1655,9 @@
 "id": "621d62"
 },
 {
-"wire": "t:track f:X1QZ3N seq:7 pos:38.7301,-9.1355 spd:5.2m/s dir:41deg type:bike",
+"wire": "t:track f:X1QZ3N seq:7 pos:38.7301,-9.1355 spd:5.2m/s dir:41deg type:bike ts:2026-08-08_14:26:40",
 "bytes": null,
-"id": "df8a7e"
+"id": "74a5f9"
 },
 {
 "wire": "t:track f:X1QZ3N track:commute seq:7 pos:38.7301,-9.1355 spd:5.2m/s dir:41deg type:bike ts:2026-08-08_14:26:40",
@@ -1900,14 +1945,19 @@
 "id": "3b516f"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:... grant:X1RD89,X32DVA sig:...",
+"wire": "t:identity f:X5A3F2 ts:... k:<founder> nick:... hold:X3RLY7,X3DCK0 sig:...",
 "bytes": null,
-"id": "09faf7"
+"id": "c7e0e7"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:... grant:X32DVA role:mod until:... sig:...",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:... grant:X1RD89,X32DVA sig:...",
 "bytes": null,
-"id": "d891f7"
+"id": "f8937a"
+},
+{
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:... grant:X32DVA role:mod until:... sig:...",
+"bytes": null,
+"id": "adf99d"
 },
 {
 "wire": "t:moderate f:X32DVA d:X5A3F2 ts:... revoke:X1PZ4Q until:... sig:...",
@@ -1920,8 +1970,18 @@
 "id": "4f7ba7"
 },
 {
-"wire": "t:moderate f:X5A3F2 d:X5A3F2 ts:... revoke:X32DVA since:... sig:...",
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:... revoke:X32DVA since:... sig:...",
 "bytes": null,
-"id": "31f92e"
+"id": "2d0f11"
+},
+{
+"wire": "t:moderate f:X1QZ3N d:X5A3F2 ts:... r:<newest-link> grant:X1RD89 role:admin sig:...",
+"bytes": null,
+"id": "7861fc"
+},
+{
+"wire": "t:moderate f:X1RD89 d:X5A3F2 ts:... r:<that-grant> accept:admin sig:...",
+"bytes": null,
+"id": "f127c0"
 }
 ]

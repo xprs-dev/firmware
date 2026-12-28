@@ -2526,7 +2526,10 @@ static void xi_decl_note_rec(xprsidx_t *st, const xi_rec_t *r)
         }
         return;
     }
-    const char *v = xprs_get(&p, "hold", &vlen);
+    /* The archives it names: `archive:`, or `hold:`, the key's earlier name,
+     * in a packet that has only that (XPRS.md 9.12). */
+    const char *v = xprs_get(&p, "archive", &vlen);
+    if (!v || vlen <= 0) v = xprs_get(&p, "hold", &vlen);
     if (!v || vlen <= 0 || vlen >= (int)sizeof st->decl[0].hold) return;
     /* Where this station stands in the comma-separated list, if anywhere. */
     int pos = -1, k = 0;
