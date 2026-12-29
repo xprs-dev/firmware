@@ -1,35 +1,37 @@
 {
-  "generated": "2026-12-26T16:29:58Z",
+  "generated": "2026-12-29T06:34:30Z",
   "publisher": {
     "callsign": "X1WATT",
     "key": "7756ba1e8d04b9eea1bd7e8be8e573b93add4cbfd388abe7bb1bf6673e7b47e9"
   },
   "tags": [
     "v1.17.0",
-    "v1.17.33"
+    "v1.17.34"
   ],
   "files": [
-    "03cda83c3a9061ffe04a69defa1e20c1e603636065af9b146811d758ac9332e8",
-    "1fc90ea08f5746d28eeac6d8c55709a91e6c979193ae6a6cf6da6db7aaae3228",
+    "0652f3d5e8d7dfe8374cb8a0e2f9784040104eedf37668a8ff1a1cd63e117f81",
+    "25fb2ba062a8ca49d1cfceaf951aaf707fe7c0188624bcefe164146103a193d4",
     "260de2b3e168ee23a70893ae69fd1aef22066583bf7ce937bb4462c37dfc9f8c",
-    "35b6ae16c2aa48b222486e48b700f9950ec525015d4a3801ce849c851f888b11",
     "3e1c5afbdf7e2f447bf636b912743d7e6ac12125ab2035e2a50d2b9170ecc448",
-    "4afd0e54d0b8e9c9c71eb8230806037a0e32ec0463cd3bc3c661d085f6b8a8de",
+    "4f007fb0b3dbcc287fbdb5f23d07c3c9cf61839e9b48511064392fc0db433105",
     "4fc19367c94b8143b45653e77182f26f1cfb93031ba78f427d4c1689fa52d6ab",
-    "55bbf8b6b67dc8a8fb6c240ce0ede06d962e1a7a9d6527ddd881ee5e5f97ff14",
+    "8e659aa2b42b99ebc2ddd929a1aff6a4f29941ec5a452ebf6aa1ab359f18fb96",
+    "971ce895dae7fac406fda9841d9e6a475d04edfe9f8ab9dc3da7d51613eb0cb7",
+    "c65ba585be79f62d6e989089fad4c860e4b3b345f2ae2d42e5ae400ea37e4006",
     "d2553650c0b0a3f5ecaa685662afbc4fefb0929920259d64b1ea6fd78d634483",
     "d7864c9499ce57ee6d00720dc5f44e0e4af33aa441bcf00cb4726962be803949"
   ],
   "wires": [
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:14ZMlJnOV-5tAHINxfRODkrzOqRBvPAMtHJpYr6AOUk.apk size:63724666 tag:update name:xprs-1.17.0-android-arm64-v8a.apk sig:g2Q!7s$&!ZLw&,A)ElJmIYZg1aT%Zq$5.@C&v(u?z4-97,dz]Z4G!Z)M*q8E",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:0lU2UMCwo_XsqmhWYq-8T--wkpkgJZ1ksepv141jRIM.apk size:58645636 tag:update name:xprs-1.17.0-android-armeabi-v7a.apk sig:iZU8]3F0C0gNtMXE(fbewaau!7Xr@p*oM?rC9ttea)MR7VfH^kiC75/^7Y^q",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:T8GTZ8lLgUO0VlPncYLybxz7kwMbp49CfUwWifpS1qs.apk size:67296363 tag:update name:xprs-1.17.0-android-x86_64.apk sig:j=@SDg[r%GJl#r*Y%dVgf#.ADZA,1jgqBlQt,_/tEsF-vXvQ$7]vF2U!q!4S",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:Phxa-99-L0R79ja5EnQ9fmrBISWrIDXipQ0rkXDsxEg.gz size:43405555 tag:update name:xprs-1.17.0-linux-x64.tar.gz sig:Zc8VcyYAwSO?$2B?GSj(Y.zQ#2[)*O>.Z$*/?/um6c(V[31b-qW6,An(DQc9",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:Jg3is-Fo7iOnCJOuaf0a7yIGZYO_fOk3u0Riw338n4w.exe size:38015432 tag:update name:xprs-1.17.0-windows-x64-setup.exe sig:4y?uGvNJ3%Fzh;T@eipdNkrVHMY,lcS/#z;7<m5,?8U#N9Fa*Y-/vY9STHk&",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:Sv0OVNC46cnHHrgjCAYDeg4y7ARjzTvDxmHQhfa4qN4.apk size:73126392 tag:update name:xprs-1.17.33-android-arm64-v8a.apk sig:X[<0s0xuic$40>8I*_QA!^1L).)IG-8WcOEKWWc/kHy6Pbu&Qu>afUl6Lr3E",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:A82oPDqQYf_gSmne-h4gweYDY2Blr5sUaBHXWKyTMug.apk size:68981250 tag:update name:xprs-1.17.33-android-armeabi-v7a.apk sig:prjmZ[LaOG.pR;%l$$2+1kOVVm*d;s^nb5VXdG;6/k-7pAKn[I8aGc[0Izrt",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:Vbv4trZ9yKj7bCQM4O3gbZYuGnqdZSfd2IHuXl-X_xQ.apk size:76829161 tag:update name:xprs-1.17.33-android-x86_64.apk sig:IPwl)@<uH.-Ii=O>a1H)&2BvZI9Hvk2-JK*[>3^.Se]$@q6Oji%Rq/ghAC_m",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:NbauFsKqSLIiSG5ItwD5lQ7FJQFdSjgBzoSchR-IixE.gz size:48009900 tag:update name:xprs-1.17.33-linux-x64.tar.gz sig:GRB0VqyRURhM^;jrU3/&up@X[E9Q?s7.q4RFK3dbk_4dthmilWh$B*ymfLl]",
-    "t:file f:X1WATT ts:2026-12-26_16:29:58 file:H8kOoI9XRtKO6sbYxVcJqR5sl5GTrmps9tptt6quMig.exe size:41026277 tag:update name:xprs-1.17.33-windows-x64-setup.exe sig:CR/cs6u)HS[7Bz#LQtn3(]?&6n/dQaF4_QUslV?*+3h>D-zy1z0VRj%[(a)]"
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:14ZMlJnOV-5tAHINxfRODkrzOqRBvPAMtHJpYr6AOUk.apk size:63724666 tag:update name:xprs-1.17.0-android-arm64-v8a.apk sig:XuK6Fm8c0h6BP9.T,f=pyWNg=Im?3QyYGpZ&C9Fv)U>av2oThNUnT.D$oR)9",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:0lU2UMCwo_XsqmhWYq-8T--wkpkgJZ1ksepv141jRIM.apk size:58645636 tag:update name:xprs-1.17.0-android-armeabi-v7a.apk sig:Bw_f_91r[xe&ouVtt%R><IkneCFnEVcY(.Y(0lfh%[K!zU/_j-iBsVdcLJKm",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:T8GTZ8lLgUO0VlPncYLybxz7kwMbp49CfUwWifpS1qs.apk size:67296363 tag:update name:xprs-1.17.0-android-x86_64.apk sig:nAM1y+c]$HZ1ck*qdByMP#7]csAPFfW+GLhvC@3Da]B*QU.gf&gFHnKG,2#n",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:Phxa-99-L0R79ja5EnQ9fmrBISWrIDXipQ0rkXDsxEg.gz size:43405555 tag:update name:xprs-1.17.0-linux-x64.tar.gz sig:o[&MSY!e;U9rc7wuE>xu&-j9m!yA!qffLD/)7Hm>w?^zl0Bd#zfT8hCFAn%2",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:Jg3is-Fo7iOnCJOuaf0a7yIGZYO_fOk3u0Riw338n4w.exe size:38015432 tag:update name:xprs-1.17.0-windows-x64-setup.exe sig:hz]hQWo^5/tPgHtx483lyZeEZt!#^w)&@eGR7i;sD53-Q9Ib[m/%,2ce2?L!",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:TwB_sLPbzCh_vbXyPQfDyc9hg56bSFEQZDkvwNtDMQU.apk size:75854475 tag:update name:xprs-1.17.34-android-arm64-v8a.apk sig:Yd8*;s1(cHtba]F]F_3e08?h!0.r?W2qYPzwQ[$1$Iyp7D2>-=l_GgD#Oa=&",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:lxzoldrn-sQG_amEHZ5qR10E7f6firncPafVFhPrDLc.apk size:71905941 tag:update name:xprs-1.17.34-android-armeabi-v7a.apk sig:[H,*i>.gy-A%e9D5%B][vb+6DCs+w?-[9RE.N0wIrFW!(6U&aLN#opht3IX%",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:xlulhb559i1umJCJ-tTIYOSzs0Xyri1C5a5ADqN-QAY.apk size:79491708 tag:update name:xprs-1.17.34-android-x86_64.apk sig:B>tv,6i*d*Fx4ZLo-XaWR5EB^aj9(4+]W&JiXrEgLPWTHeJ/?MM%jAUTm#!x",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:JfsroGKoyknRz86vlRqvcH_nwBiGJLzv4WQUYQOhk9Q.gz size:60311175 tag:update name:xprs-1.17.34-linux-x64.tar.gz sig:EpZno#<cxX!T=<=x;P_5^Fp9ik/nvL^4tglW2;W6ldtIVSYwzs.!za%bbV@T",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:BlLz1ejX3-g3TLig4vl4QEAQTu3zdmio_xoc1j4Rf4E.deb size:6443144 tag:update name:xprs-1.17.34-termux-arm64.deb sig:#tL1w?ex9(@]Cj_O-QI.R134.Sr.O>yFZ4Ap2xg3Ml=]7hH2!s-?hN/.X@wu",
+    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:jmWaorQrmevC3dkpoa_2pPKZQexaRS6_aqGrNZ8Y-5Y.exe size:42289617 tag:update name:xprs-1.17.34-windows-x64-setup.exe sig:Cfq*S%wu=;m)),d/@?ty>fPD>E!0?qXaUzi[0KA/aSp+)ZwNOKfS/z6U=.Aw"
   ]
 }
