@@ -1,37 +1,37 @@
 {
-  "generated": "2026-12-29T06:34:30Z",
+  "generated": "2026-12-30T09:24:30Z",
   "publisher": {
     "callsign": "X1WATT",
     "key": "7756ba1e8d04b9eea1bd7e8be8e573b93add4cbfd388abe7bb1bf6673e7b47e9"
   },
   "tags": [
     "v1.17.0",
-    "v1.17.34"
+    "v1.17.35"
   ],
   "files": [
-    "0652f3d5e8d7dfe8374cb8a0e2f9784040104eedf37668a8ff1a1cd63e117f81",
-    "25fb2ba062a8ca49d1cfceaf951aaf707fe7c0188624bcefe164146103a193d4",
+    "13036b5b63ec15df0735266427dbb4214e79e9f258d16f61107c1ce6ba212544",
     "260de2b3e168ee23a70893ae69fd1aef22066583bf7ce937bb4462c37dfc9f8c",
     "3e1c5afbdf7e2f447bf636b912743d7e6ac12125ab2035e2a50d2b9170ecc448",
-    "4f007fb0b3dbcc287fbdb5f23d07c3c9cf61839e9b48511064392fc0db433105",
+    "482948239647dadeddc21ba829220e4bb9713159a5bbd01c9108128ede630c3e",
     "4fc19367c94b8143b45653e77182f26f1cfb93031ba78f427d4c1689fa52d6ab",
-    "8e659aa2b42b99ebc2ddd929a1aff6a4f29941ec5a452ebf6aa1ab359f18fb96",
-    "971ce895dae7fac406fda9841d9e6a475d04edfe9f8ab9dc3da7d51613eb0cb7",
-    "c65ba585be79f62d6e989089fad4c860e4b3b345f2ae2d42e5ae400ea37e4006",
+    "997a478951ec3e9da2a2985dc60b4bb30e042b8ba1a0addb6a7dc2c5548eb165",
+    "b376c372e2486da4fba766010981f831c700061c07c1e081f9b02c5499a3464b",
+    "c3c0600d2eb0c245e7f25a97133069c25fbc22ac75fb6f0788febe0c7cb6f075",
     "d2553650c0b0a3f5ecaa685662afbc4fefb0929920259d64b1ea6fd78d634483",
-    "d7864c9499ce57ee6d00720dc5f44e0e4af33aa441bcf00cb4726962be803949"
+    "d7864c9499ce57ee6d00720dc5f44e0e4af33aa441bcf00cb4726962be803949",
+    "f613b681a927e9d0f06492758cb24fe75b846cf0080c207b50d03ad4f50bedbd"
   ],
   "wires": [
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:14ZMlJnOV-5tAHINxfRODkrzOqRBvPAMtHJpYr6AOUk.apk size:63724666 tag:update name:xprs-1.17.0-android-arm64-v8a.apk sig:XuK6Fm8c0h6BP9.T,f=pyWNg=Im?3QyYGpZ&C9Fv)U>av2oThNUnT.D$oR)9",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:0lU2UMCwo_XsqmhWYq-8T--wkpkgJZ1ksepv141jRIM.apk size:58645636 tag:update name:xprs-1.17.0-android-armeabi-v7a.apk sig:Bw_f_91r[xe&ouVtt%R><IkneCFnEVcY(.Y(0lfh%[K!zU/_j-iBsVdcLJKm",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:T8GTZ8lLgUO0VlPncYLybxz7kwMbp49CfUwWifpS1qs.apk size:67296363 tag:update name:xprs-1.17.0-android-x86_64.apk sig:nAM1y+c]$HZ1ck*qdByMP#7]csAPFfW+GLhvC@3Da]B*QU.gf&gFHnKG,2#n",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:Phxa-99-L0R79ja5EnQ9fmrBISWrIDXipQ0rkXDsxEg.gz size:43405555 tag:update name:xprs-1.17.0-linux-x64.tar.gz sig:o[&MSY!e;U9rc7wuE>xu&-j9m!yA!qffLD/)7Hm>w?^zl0Bd#zfT8hCFAn%2",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:Jg3is-Fo7iOnCJOuaf0a7yIGZYO_fOk3u0Riw338n4w.exe size:38015432 tag:update name:xprs-1.17.0-windows-x64-setup.exe sig:hz]hQWo^5/tPgHtx483lyZeEZt!#^w)&@eGR7i;sD53-Q9Ib[m/%,2ce2?L!",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:TwB_sLPbzCh_vbXyPQfDyc9hg56bSFEQZDkvwNtDMQU.apk size:75854475 tag:update name:xprs-1.17.34-android-arm64-v8a.apk sig:Yd8*;s1(cHtba]F]F_3e08?h!0.r?W2qYPzwQ[$1$Iyp7D2>-=l_GgD#Oa=&",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:lxzoldrn-sQG_amEHZ5qR10E7f6firncPafVFhPrDLc.apk size:71905941 tag:update name:xprs-1.17.34-android-armeabi-v7a.apk sig:[H,*i>.gy-A%e9D5%B][vb+6DCs+w?-[9RE.N0wIrFW!(6U&aLN#opht3IX%",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:xlulhb559i1umJCJ-tTIYOSzs0Xyri1C5a5ADqN-QAY.apk size:79491708 tag:update name:xprs-1.17.34-android-x86_64.apk sig:B>tv,6i*d*Fx4ZLo-XaWR5EB^aj9(4+]W&JiXrEgLPWTHeJ/?MM%jAUTm#!x",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:JfsroGKoyknRz86vlRqvcH_nwBiGJLzv4WQUYQOhk9Q.gz size:60311175 tag:update name:xprs-1.17.34-linux-x64.tar.gz sig:EpZno#<cxX!T=<=x;P_5^Fp9ik/nvL^4tglW2;W6ldtIVSYwzs.!za%bbV@T",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:BlLz1ejX3-g3TLig4vl4QEAQTu3zdmio_xoc1j4Rf4E.deb size:6443144 tag:update name:xprs-1.17.34-termux-arm64.deb sig:#tL1w?ex9(@]Cj_O-QI.R134.Sr.O>yFZ4Ap2xg3Ml=]7hH2!s-?hN/.X@wu",
-    "t:file f:X1WATT ts:2026-12-29_06:34:30 file:jmWaorQrmevC3dkpoa_2pPKZQexaRS6_aqGrNZ8Y-5Y.exe size:42289617 tag:update name:xprs-1.17.34-windows-x64-setup.exe sig:Cfq*S%wu=;m)),d/@?ty>fPD>E!0?qXaUzi[0KA/aSp+)ZwNOKfS/z6U=.Aw"
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:14ZMlJnOV-5tAHINxfRODkrzOqRBvPAMtHJpYr6AOUk.apk size:63724666 tag:update name:xprs-1.17.0-android-arm64-v8a.apk sig:jA^r_?VuOO(]nud$Uz]W766+rYK#4D?-S(K=)i;$Z2AwlGegs])fyZ=X>RlV",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:0lU2UMCwo_XsqmhWYq-8T--wkpkgJZ1ksepv141jRIM.apk size:58645636 tag:update name:xprs-1.17.0-android-armeabi-v7a.apk sig:Y6NV10auK2J<)#Shy^[2zP+emoV3qoF]gNWQL__djekV_7R89KtC8]?]rbY,",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:T8GTZ8lLgUO0VlPncYLybxz7kwMbp49CfUwWifpS1qs.apk size:67296363 tag:update name:xprs-1.17.0-android-x86_64.apk sig:?W9Is.RzI3)3*_GH5f+%er=s@=c7J+mFWo1PU1@WfMOv,iodiLAEWohrxVWj",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:Phxa-99-L0R79ja5EnQ9fmrBISWrIDXipQ0rkXDsxEg.gz size:43405555 tag:update name:xprs-1.17.0-linux-x64.tar.gz sig:Euayr58xB4[3@C0IZ8PKPAl3t>_Bb7<;+=n>MC5$mu%rdYuSzM+4[zO<,qEY",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:Jg3is-Fo7iOnCJOuaf0a7yIGZYO_fOk3u0Riw338n4w.exe size:38015432 tag:update name:xprs-1.17.0-windows-x64-setup.exe sig:WmG<QjJ9yZBK_.r<OR8XEO>3#*Z,8756Dziy)l@Jgs6*Cn/9G>cDuTj.+p2*",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:mXpHiVHsPp2iophdxgtLsw4EK4uhoK3ban3CxVSOsWU.apk size:75854475 tag:update name:xprs-1.17.35-android-arm64-v8a.apk sig:zCb6#xcysCm+4W??dM0=?[B]G(<ktHe0[ddOKl^Wu>pBEq]fczBhZ.VT%tax",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:s3bDcuJIbaT7p2YBCYH4MccABhwHweCB-bAsVJmjRks.apk size:71905941 tag:update name:xprs-1.17.35-android-armeabi-v7a.apk sig:HytbpTU=MWWhBh^h)6W6I7[Yk.,r?OS>1=rN-qj^h>#/SK6e,waYVHV48TOs",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:w8BgDS6wwkXn8lqXEzBpwl-8Iqx1-28HiP6-DHy28HU.apk size:79557244 tag:update name:xprs-1.17.35-android-x86_64.apk sig:gq<xPGQu-xIH#t29Va-qkkzs[Uol3x/W5#URaBG02S0xQ&c)^TgoYe=(s_-d",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:EwNrW2PsFd8HNSZkJ9u0IU556fJY0W9hEHwc5rohJUQ.gz size:60322427 tag:update name:xprs-1.17.35-linux-x64.tar.gz sig:AWKt*7y5lI7>3d(.7OeHZk7rwIm-!UJH0=^P;UHdM/o_8m/S![*9eVElKDSP",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:9hO2gakn6dDwZJJ1jLJP51uEbPAIDCB7UNA61PUL7b0.deb size:6434604 tag:update name:xprs-1.17.35-termux-arm64.deb sig:l;pVPM#I,Po4l^siDjPl-)O#Ry#HKK@TV@b@^NYlUfF#vlm_r1y/FN5NyUX0",
+    "t:file f:X1WATT ts:2026-12-30_09:24:30 file:SClII5ZH2t7dwhuoKSIOS7lxMVmlu9AckQgSjt5jDD4.exe size:42286364 tag:update name:xprs-1.17.35-windows-x64-setup.exe sig:*oeGAe,Jjqq%NTnt=qor-)=xCV582nu!eeOQg/k_rt&Y@swN60=+@-D3u[he"
   ]
 }
