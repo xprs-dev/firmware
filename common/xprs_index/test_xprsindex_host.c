@@ -696,6 +696,66 @@ static void test_evicts_on_real_bytes(const char *dir)
     xprsindex_close(st);
 }
 
+/* The tails are written again a slice at a time, into a file beside them: what
+ * is kept is found as before, in order, nothing is left behind, and a power cut
+ * between the two files costs nothing (T-Deck, 2026-12-31). */
+extern uint32_t xprsindex_test_slice;
+static void test_tail_trim_in_slices(const char *dir)
+{
+    rm_rf(dir);
+    xprsindex_test_slice = 1;
+    xprsidx_t *st = xprsindex_open(dir);
+    CHECK(st != NULL, "open");
+    xprsindex_set_max_bytes(st, 500u * 1024u);
+    char w[160];
+    for (int i = 0; i < 9000; i++) {
+        snprintf(w, sizeof w, "t:%s f:X1TRIM ts:2026-03-%02d_%02d:%02d:%02d m:n%d",
+                 i % 3 ? "info" : "warning", 1 + i / 1000, (i / 3600) % 24, (i / 60) % 60, i % 60, i);
+        xprsindex_add(st, w, (int)strlen(w), 0, false, 0);
+    }
+    xprsidx_stats_t s;
+    xprsindex_stats(st, &s);
+    CHECK(s.count < 9000, "nothing was retired (%u held)", (unsigned)s.count);
+    xprsidx_query_t q = { .type = xprsidx_type_code("warning"), .limit = 20,
+                          .newest_first = true };
+    collect_t c = { 0 };
+    CHECK(xprsindex_query(st, &q, collect, &c) == 20, "the newest warnings are not all found");
+    xprsindex_close(st);
+
+    char path[320], npath[320];
+    long bytes = 0;
+    for (int t = 0; t < 40; t++) {
+        struct stat sb;
+        snprintf(path, sizeof path, "%s/t/%02d.idx", dir, t);
+        snprintf(npath, sizeof npath, "%s/t/%02d.new", dir, t);
+        if (stat(path, &sb) == 0) bytes += (long)sb.st_size;
+        CHECK(stat(npath, &sb) != 0, "a copy of tail %d was left behind", t);
+    }
+    /* An eighth of a tail, or 1 KB of it, may stay dead. */
+    CHECK(bytes <= (long)s.count * 4 * 5 / 4 + 4096, "the tails hold %ld bytes for %u records",
+          bytes, (unsigned)s.count);
+
+    /* Cut between the two: the tail gone, its copy whole. */
+    snprintf(path, sizeof path, "%s/t/%02d.idx", dir, xprsidx_type_code("warning"));
+    snprintf(npath, sizeof npath, "%s/t/%02d.new", dir, xprsidx_type_code("warning"));
+    CHECK(rename(path, npath) == 0, "cut");
+    st = xprsindex_open(dir);
+    c = (collect_t){ 0 };
+    CHECK(xprsindex_query(st, &q, collect, &c) == 20, "the copy did not become the tail");
+    xprsindex_close(st);
+
+    /* Cut in the middle of the copy: the tail stands, the copy goes. */
+    FILE *f = fopen(npath, "wb");
+    CHECK(f && fwrite("12345", 1, 5, f) == 5 && fclose(f) == 0, "half a copy");
+    st = xprsindex_open(dir);
+    c = (collect_t){ 0 };
+    CHECK(xprsindex_query(st, &q, collect, &c) == 20, "half a copy hid the tail");
+    struct stat sb;
+    CHECK(stat(npath, &sb) != 0, "half a copy was kept");
+    xprsindex_close(st);
+    xprsindex_test_slice = 0;
+}
+
 /* A volume short of room takes the oldest segment even while the archive is
  * inside its own budget: on a C3 the log, gossip and cluster slack filled
  * the volume with the archive at 382 of 633 KB (2026-11-14). */
@@ -2779,6 +2839,7 @@ int main(void)
     test_directory(dir);
     test_directory_tracks_the_store(dir);
     test_evicts_on_real_bytes(dir);
+    test_tail_trim_in_slices(dir);
     test_evicts_on_a_full_volume(dir);
     test_verifies_what_it_stores(dir);
     test_retention_priorities(dir);

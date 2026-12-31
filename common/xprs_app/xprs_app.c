@@ -13772,7 +13772,9 @@ void xapp_run(const xapp_board_t *board)
             esp_core_dump_summary_t *cd =
                 malloc(sizeof(esp_core_dump_summary_t));
             if (cd) {
-                if (esp_core_dump_get_summary(cd) == ESP_OK)
+                /* Whole, or not read at all (xprs_diag.c says why). */
+                if (esp_core_dump_image_check() == ESP_OK &&
+                    esp_core_dump_get_summary(cd) == ESP_OK)
                     ESP_LOGW(TAG, "crash was in task \"%s\" at PC 0x%08lx",
                              cd->exc_task, (unsigned long)cd->exc_pc);
                 free(cd);

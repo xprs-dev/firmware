@@ -494,6 +494,13 @@ struct xprsidx_s {
         uint32_t first, seg_end, i, seg_size, now;
         uint32_t c2_seen, c2_skip, c2_at;
     } ev;
+    /* The type tails losing what an eviction left dead, a slice at a time
+     * (xi_trim_step): the tail in hand, and how far it was read. */
+    struct {
+        bool     on, copying;
+        int      type;
+        uint32_t i, dead, kept;
+    } tt;
     /* The XDIR1 directory (36.9), kept rather than recomputed. Rebuilding it
      * means reading every record in the store: on the dongle's filled card
      * that is ~800k reads and 256 MB off the SD, holding this store's lock
@@ -662,6 +669,11 @@ static void xi_zone_path(const xprsidx_t *st, char *out, size_t cap)
 static void xi_type_path(const xprsidx_t *st, char *out, size_t cap, int type)
 {
     snprintf(out, cap, "%s/t/%02d.idx", st->dir, type);
+}
+/* A type tail being written again without its dead entries (xi_trim_step). */
+static void xi_type_new_path(const xprsidx_t *st, char *out, size_t cap, int type)
+{
+    snprintf(out, cap, "%s/t/%02d.new", st->dir, type);
 }
 
 /* `ts:` is `YYYY-MM-DD_hh:mm:ss` (section 4.3). Converted to epoch seconds so a
@@ -975,6 +987,7 @@ static bool xi_left_fresh(uint32_t ts, uint32_t now)
     return ts + 86400u >= now && ts <= now + 86400u;
 }
 static void xi_tails_trim(xprsidx_t *st);
+static void xi_tails_adopt(xprsidx_t *st);
 static void xi_dir_put(xprsidx_dir_entry_t *out, int *n, int max,
                        const char *call, uint32_t ts);
 static void xi_sync_card(xprsidx_t *st);
@@ -1900,6 +1913,7 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
      * traffic heard since boot is newer than everything missed during the
      * absence, and asking from the live newest asks for nothing. */
     st->boot_newest_ts = st->newest_ts;
+    xi_tails_adopt(st);
     xi_decl_load(st);
     xi_reg_load(st);
     xi_served_load(st);
@@ -2725,80 +2739,178 @@ static uint64_t xi_used_bytes(const xprsidx_t *st)
 /* (XI_FSYNC is defined near the top of the file.) */
 
 /*
- * Drop the entries of each type tail that point below the oldest kept record.
+ * Drop the entries of each type tail that point outside the kept records.
  *
  * A tail gains four bytes for every record of its type and nothing ever took
  * them out, so it outgrew the records it indexes: a year of traffic is a few
  * hundred kilobytes of pointers at segments long gone, which on a volume
- * under a megabyte is the whole archive budget. Entries are ascending (carried
- * mail is renumbered upward), so the dead ones are a prefix. A tail is only
- * rewritten once that prefix is worth the copy.
+ * under a megabyte is the whole archive budget. Every entry outside the live
+ * range goes, wherever it is: on a C3 whose tails held 51,000 entries for
+ * 6,400 records (2026-11-11) the dead were not a prefix.
  *
- * Writer task, lock held, read cursor already closed (it runs at the end of
- * an eviction), so the copy has the descriptors it needs.
+ * The survivors are written once, front to back, into a file beside the tail
+ * that then takes its name. It used to be compacted in place, and LittleFS
+ * keeps a file as a chain of blocks that ends at its start: a write in the
+ * middle copies everything behind it again. A tail was copied whole for every
+ * 64 entries, under the store's lock, and a T-Deck with 41,000 records was
+ * restarted by its watchdog after a minute of it (2026-12-31).
+ *
+ * And a slice at a time, like the retirement it follows, so a reader never
+ * waits for more than a slice. Readers in between read the old tail, whose
+ * dead entries they skip as they always did; what is heard in between is
+ * appended to the old tail, and the copy goes on until it has that too.
+ *
+ * Writer task (or open(), before there is one), lock held.
  */
-#define XI_TAIL_TRIM_MIN  1024u   /* bytes of dead prefix worth a rewrite */
+#define XI_TAIL_TRIM_MIN  1024u   /* bytes of dead entries worth a rewrite... */
+#define XI_TAIL_TRIM_PART 8u      /* ...and at least this part of the tail */
 
+static bool xi_slice_over(const xprsidx_t *st, int64_t t0, uint32_t done);
+
+static bool xi_tail_dead(const xprsidx_t *st, uint32_t index)
+{
+    return index == 0 || index < st->oldest_first || index >= st->next_index;
+}
+
+/* The tail in hand is done with, one way or another: on to the next. */
+static void xi_trim_next(xprsidx_t *st)
+{
+    st->tt.type++;
+    st->tt.copying = false;
+    st->tt.i = st->tt.dead = st->tt.kept = 0;
+    if (st->tt.type >= XI_T__COUNT) st->tt.on = false;
+}
+
+/* One tail as far as the slice goes. Returns false when the slice is over. */
+static bool xi_trim_one(xprsidx_t *st, int64_t t0, uint32_t *done)
+{
+    char path[96], npath[96];
+    xi_type_path(st, path, sizeof path, st->tt.type);
+    xi_type_new_path(st, npath, sizeof npath, st->tt.type);
+    const uint32_t size = xi_file_size(path);
+    if (size < XI_TAIL_TRIM_MIN) { xi_trim_next(st); return true; }
+    const uint32_t total = size / 4u;
+    FILE *f = xi_fopen_pressed(st, path, "rb");
+    if (!f) {
+        XI_LOGW("type tail %s: cannot open to trim (errno %d)", path, errno);
+        if (st->tt.copying) remove(npath);
+        xi_trim_next(st);
+        return true;
+    }
+    FILE *w = NULL;
+    if (st->tt.copying && !(w = xi_fopen_pressed(st, npath, "ab"))) {
+        XI_LOGW("type tail %s: no copy (errno %d), kept as it is", path, errno);
+        fclose(f);
+        remove(npath);
+        xi_trim_next(st);
+        return true;
+    }
+    uint32_t win[64];
+    bool readable = fseek(f, (long)st->tt.i * 4L, SEEK_SET) == 0, wrote = true, over = false;
+    while (readable && wrote && st->tt.i < total) {
+        if (xi_slice_over(st, t0, *done)) { over = true; break; }
+        const uint32_t take = total - st->tt.i < 64u ? total - st->tt.i : 64u;
+        if (fread(win, 4, take, f) != take) { readable = false; break; }
+        uint32_t m = 0;
+        for (uint32_t k = 0; k < take; k++) {
+            if (xi_tail_dead(st, win[k])) st->tt.dead++;
+            else win[m++] = win[k];
+        }
+        if (w && m) wrote = fwrite(win, 4, m, w) == m;
+        st->tt.kept += m;
+        st->tt.i += take;
+        *done += 1;
+    }
+    fclose(f);
+    if (w) {
+        if (fflush(w) != 0) wrote = false;
+        if (!over) XI_FSYNC(w);
+        if (fclose(w) != 0) wrote = false;
+    }
+    if (!readable) {
+        /* Seen: a tail the full volume damaged. It answers nothing. */
+        XI_LOGW("type tail %s: unreadable, removed", path);
+        if (st->tt.copying) remove(npath);
+        remove(path);
+        xi_trim_next(st);
+        return true;
+    }
+    if (!wrote) {
+        XI_LOGW("type tail %s: no room for the copy, kept as it is", path);
+        remove(npath);
+        xi_trim_next(st);
+        return true;
+    }
+    if (over) return false;
+    if (!st->tt.copying) {
+        const uint32_t dead = st->tt.dead;
+        if (dead >= total) {
+            /* Nothing alive: the file goes, which needs no room at all. */
+            if (remove(path) != 0)
+                XI_LOGW("type tail %s: not removed (errno %d)", path, errno);
+            xi_trim_next(st);
+        } else if (dead * 4u < XI_TAIL_TRIM_MIN || dead < total / XI_TAIL_TRIM_PART) {
+            xi_trim_next(st);
+        } else {
+            remove(npath);                /* whatever a power cut left */
+            st->tt.copying = true;
+            st->tt.i = st->tt.dead = st->tt.kept = 0;
+        }
+        return true;
+    }
+    /* FatFs does not rename onto a file that exists. A power cut between the
+     * two leaves the copy, which open() gives its name (xi_tails_adopt). */
+    remove(path);
+    if (rename(npath, path) != 0)
+        XI_LOGW("type tail %s: the copy kept its name (errno %d)", path, errno);
+    XI_LOGI("type tail %s: %u entries dropped, %u kept", path,
+            (unsigned)st->tt.dead, (unsigned)st->tt.kept);
+    xi_trim_next(st);
+    return true;
+}
+
+/* Returns true while there are tails to look at (call again). */
+static bool xi_trim_step(xprsidx_t *st)
+{
+    if (!st->tt.on) return false;
+#ifdef XPRSIDX_HOST_TEST
+    const int64_t t0 = 0;
+#else
+    const int64_t t0 = esp_timer_get_time();
+#endif
+    uint32_t done = 0;
+    xi_tail_close(st);          /* what is pending belongs to the tail */
+    xi_read_close(st);          /* the copy needs the descriptors */
+    while (st->tt.on && xi_trim_one(st, t0, &done)) {}
+    return st->tt.on;
+}
+
+static void xi_trim_begin(xprsidx_t *st)
+{
+    memset(&st->tt, 0, sizeof st->tt);
+    st->tt.on = true;
+}
+
+/* All of it at once: open(), before anybody can wait for the store. */
 static void xi_tails_trim(xprsidx_t *st)
 {
-    xi_tail_close(st);
-    const uint32_t lo = st->oldest_first, hi = st->next_index;
+    xi_trim_begin(st);
+    while (xi_trim_step(st)) {}
+}
+
+/* A copy a power cut left behind: it is the tail when the tail is gone (it
+ * was whole by then), and rubbish when the tail is still there. */
+static void xi_tails_adopt(xprsidx_t *st)
+{
     for (int t = 0; t < XI_T__COUNT; t++) {
-        char path[96];
+        char path[96], npath[96];
+        struct stat sb;
+        xi_type_new_path(st, npath, sizeof npath, t);
+        if (stat(npath, &sb) != 0) continue;
         xi_type_path(st, path, sizeof path, t);
-        uint32_t size = xi_file_size(path);
-        if (size < XI_TAIL_TRIM_MIN) continue;
-        /* Every entry outside the live range goes, wherever it is: the tails
-         * were meant to be ascending, so this used to drop only a dead
-         * PREFIX, and on a C3 whose tails held 51,000 entries for 6,400
-         * records (2026-11-11) the prefix was empty. One pass to count,
-         * one to compact in place: a copy beside it needs room, and the
-         * volume this runs on is the one that filled. The tail is derived
-         * (see the header): cut midway it answers less, never wrongly. */
-        FILE *f = fopen(path, "r+b");
-        if (!f) { XI_LOGW("type tail %s: cannot open to trim (errno %d)", path, errno); continue; }
-        uint32_t win[64], total = size / 4u, dead = 0;
-        bool readable = true;
-        for (uint32_t i = 0; i < total; i += 64) {
-            uint32_t take = total - i < 64 ? total - i : 64;
-            if (fseek(f, (long)i * 4L, SEEK_SET) != 0 || fread(win, 4, take, f) != take) {
-                readable = false;          /* seen: a tail the full volume damaged */
-                break;
-            }
-            for (uint32_t k = 0; k < take; k++)
-                if (win[k] == 0 || win[k] < lo || win[k] >= hi) dead++;
-        }
-        if (readable && dead * 4u < XI_TAIL_TRIM_MIN) { fclose(f); continue; }
-        if (!readable || dead >= total) {
-            /* Nothing alive: the file goes, which needs no room at all. */
-            fclose(f);
-            int rerr = remove(path) == 0 ? 0 : errno;
-            (void)rerr;
-            XI_LOGW("type tail %s: %s, removed%s (errno %d)", path,
-                    readable ? "nothing alive" : "unreadable", rerr ? " -- FAILED" : "", rerr);
-            continue;
-        }
-        uint32_t w = 0;
-        bool ok = true;
-        for (uint32_t i = 0; ok && i < total; i += 64) {
-            uint32_t take = total - i < 64 ? total - i : 64;
-            ok = fseek(f, (long)i * 4L, SEEK_SET) == 0 && fread(win, 4, take, f) == take;
-            uint32_t m = 0;
-            for (uint32_t k = 0; ok && k < take; k++)
-                if (!(win[k] == 0 || win[k] < lo || win[k] >= hi)) win[m++] = win[k];
-            if (ok && m) {
-                ok = fseek(f, (long)w * 4L, SEEK_SET) == 0 && fwrite(win, 4, m, f) == m;
-                w += m;
-            }
-        }
-        fflush(f);
-        int terr = 0;
-        if (ok && w && ftruncate(fileno(f), (off_t)w * 4) != 0) { ok = false; terr = errno; }
-        XI_FSYNC(f);
-        fclose(f);
-        (void)terr;
-        XI_LOGW("type tail %s: %u of %u entries dropped%s (errno %d)", path, (unsigned)(total - w),
-                (unsigned)total, ok ? "" : ", incomplete", terr);
+        if (stat(path, &sb) == 0) remove(npath);
+        else if (rename(npath, path) != 0)
+            XI_LOGW("type tail %s: left without its copy (errno %d)", path, errno);
     }
 }
 
@@ -2855,12 +2967,18 @@ static bool xi_purge_due(xprsidx_t *st)
 #define XI_SLICE_US         (300 * 1000)
 #define XI_SLICE_URGENT_US  (800 * 1000)
 
-/* Time to hand the writer back? Never on the host, which has no queue. */
+#ifdef XPRSIDX_HOST_TEST
+/* The host has no clock on its slices; a test that wants them short says after
+ * how many steps one ends. 0: never. */
+uint32_t xprsindex_test_slice;
+#endif
+
+/* Time to hand the writer back? On the host only when a test asks. */
 static bool xi_slice_over(const xprsidx_t *st, int64_t t0, uint32_t done)
 {
 #ifdef XPRSIDX_HOST_TEST
-    (void)st; (void)t0; (void)done;
-    return false;
+    (void)st; (void)t0;
+    return xprsindex_test_slice && done >= xprsindex_test_slice;
 #else
     const bool urgent = st->ev.tight ||
         (st->max_bytes && st->used_bytes > st->max_bytes + st->max_bytes / 8u);
@@ -3140,7 +3258,7 @@ static void xi_evict_finish(xprsidx_t *st)
     }
     st->oldest_first = next_oldest;
     xi_count_held(st);
-    xi_tails_trim(st);
+    xi_trim_begin(st);                    /* the next slices (xi_evict_step) */
     /* Its ids are no longer held: a copy that comes back is new again. */
     xi_idset_fill(st);
     /* A dropped segment can take a callsign's last record with it, and the
@@ -3162,6 +3280,8 @@ static void xi_evict_finish(xprsidx_t *st)
  * only, lock held. Returns true while there is work (call again). */
 static bool xi_evict_step(xprsidx_t *st, uint32_t budget)
 {
+    /* The tails of the segment before this one first: never both at once. */
+    if (st->tt.on) { xi_trim_step(st); return true; }
     if (!st->ev.on && !xi_evict_begin(st)) return false;
     /*
      * Two passes, because 36.11 is an ORDER and not a set. Pass 1 carries what
@@ -4438,7 +4558,7 @@ static void xi_writer_task(void *arg)
         /* Housekeeping also when nothing was written: a clear asked for,
          * a budget lowered, a retirement under way or the kinds still being
          * counted go on at once, not with the next packet. */
-        if (n || st->purge_upto || st->trim || st->ev.on ||
+        if (n || st->purge_upto || st->trim || st->ev.on || st->tt.on ||
             (!st->kc_valid && st->kc_go)) {
             XI_LOCK(st);
             int64_t h0 = esp_timer_get_time();
@@ -4484,7 +4604,7 @@ static void xi_writer_task(void *arg)
         }
         /* Work left: come back after a breath, not after the drain period.
          * The breath is what lets the receive path's records in. */
-        st->busy = st->purge_upto || st->trim || st->ev.on ||
+        st->busy = st->purge_upto || st->trim || st->ev.on || st->tt.on ||
                    (!st->kc_valid && st->kc_go);
     }
 }

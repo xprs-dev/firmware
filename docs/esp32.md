@@ -434,6 +434,24 @@ loses it whole and does its own wear levelling.
   LittleFS rewrites every block after the one changed. The segments are
   append-only for that reason (below).
 
+
+**The type tails were the file that was still written in the middle
+(2026-12-31).** After an eviction `t/NN.idx` lost its dead entries by being
+compacted in place, 64 entries at a time. On LittleFS each of those writes
+copied the rest of the file, all of it under the store's lock: a T-Deck with
+41,000 records held the store until the task watchdog restarted it. The live
+entries now go once, front to back, into `t/NN.new`, which then takes the
+tail's name, and a slice at a time like the eviction itself (`xi_trim_step`).
+A power cut between the two leaves either the tail or its whole copy, and
+`open()` sorts it out (`xi_tails_adopt`). Any other file that shrinks does it
+the same way.
+
+**A crash report is checked before it is read (2026-12-31).**
+`esp_core_dump_get_summary()` trusts the lengths in the partition. A dump that
+was cut off crashed a T-Dongle at every start, which wrote no new dump, so it
+never ended. `esp_core_dump_image_check()` comes first, in both places that
+read it.
+
 ## What a station can actually hold
 
 A record is a **56-byte header plus the packet's own bytes** (at most 250),

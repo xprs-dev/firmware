@@ -81,6 +81,10 @@ static void read_core_summary(void)
 #if XD_HAVE_COREDUMP
     /* ~220 bytes: on this stack once, never static. */
     esp_core_dump_summary_t s;
+    /* A dump that was cut off (a crash while writing it, a reset in the
+     * middle) reads as nonsense lengths, and reading it crashed the board at
+     * every start (T-Dongle, 2026-12-31). Checked first, always. */
+    if (esp_core_dump_image_check() != ESP_OK) return;
     if (esp_core_dump_get_summary(&s) != ESP_OK) return;
     snprintf(s_core_task, sizeof s_core_task, "%s", s.exc_task);
     s_core_pc = s.exc_pc;
