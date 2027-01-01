@@ -785,9 +785,31 @@ static bool idx_lost_space(uint64_t total, uint64_t freeb, uint64_t files)
  * chat page reads. */
 #define IDXQ_OWN_RESERVE 2
 
+/* The store is being opened: no s_index yet, and the ring already there. */
+static volatile bool s_idx_opening;
+
+/* May this packet wait in the ring? Once the store is open, every one. While
+ * it opens (two minutes on a T-Deck with 38,000 records) the ring takes what
+ * people wrote, once each, and idx_task files it when the store is there. It
+ * used to take nothing: a letter left with a T-Deck 85 s after it started was
+ * heard and lost (2026-12-31). Keys are left out, they come round again and
+ * would fill the twelve slots of a small board. */
+static bool idx_takes(const char *wire, int len)
+{
+    if (!xcfg_get_bool("index_on", true)) return false;
+    if (s_index) return true;
+    if (!s_idx_opening || !xprsindex_wire_is_human(wire, len) ||
+        xprs_is_type(wire, len, "identity"))
+        return false;
+    for (int i = s_idxq_r; i != s_idxq_w; i = (i + 1) % IDXQ_N)
+        if (s_idxq[i].len == len && memcmp(s_idxq[i].wire, wire, (size_t)len) == 0)
+            return false;
+    return true;
+}
+
 static void idx_enqueue(const char *wire, int len, int rssi, uint8_t bearer)
 {
-    if (!s_index || !xcfg_get_bool("index_on", true)) return;
+    if (!idx_takes(wire, len)) return;
     if (len > XPRSIDX_WIRE_MAX) return;
     int w = s_idxq_w, nw = (w + 1) % IDXQ_N;
     int used = (w - s_idxq_r + IDXQ_N) % IDXQ_N;
@@ -831,7 +853,7 @@ static void idx_enqueue(const char *wire, int len, int rssi, uint8_t bearer)
  * the client gave up, and a second request queued behind it never ran. */
 static void idx_enqueue_own(const char *wire, int len, uint8_t bearer)
 {
-    if (!s_index || !xcfg_get_bool("index_on", true)) return;
+    if (!idx_takes(wire, len)) return;
     if (len > XPRSIDX_WIRE_MAX) return;
     int w = s_idxq_w, nw = (w + 1) % IDXQ_N;
     if (nw == s_idxq_r) { s_idxq_dropped++; return; }
@@ -10988,6 +11010,7 @@ static void idx_task(void *arg)
         err = ESP_OK;
         ESP_LOGE(TAG, "archiver buffers did not fit: running without /idx");
     } else if (s_board->storage_mount) {
+        s_idx_opening = true;
         s_idx_base = 0;
         err = s_board->storage_mount(&s_idx_base);
         s_idx_none = err == ESP_OK && s_idx_base == 0;
@@ -10995,6 +11018,7 @@ static void idx_task(void *arg)
             ESP_LOGW(TAG, "archive: none. This board's storage is too small "
                           "for one; the log and statistics are kept there");
     } else {
+        s_idx_opening = true;
         err = xapp_mount_flash();
     }
     if (err == ESP_OK && !s_idx_none) {
@@ -11049,6 +11073,11 @@ static void idx_task(void *arg)
         ESP_LOGE(TAG, "archiver storage failed to mount: %s",
                  esp_err_to_name(err));
     }
+
+    s_idx_opening = false;
+    if (s_idxq_r != s_idxq_w)
+        ESP_LOGI(TAG, "%d packet(s) heard while the store opened",
+                 (s_idxq_w - s_idxq_r + IDXQ_N) % IDXQ_N);
 
     /* The first drain, the moment there is a file to drain into: everything
      * the station said while it was mounting is still in the ring. */

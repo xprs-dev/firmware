@@ -402,7 +402,7 @@ struct xprsidx_s {
     uint32_t dedup[XI_DEDUP_RING];
     uint32_t mail_seen[XI_MAIL_RING];
     int      mail_pos;
-    /* The meeting point (xi_census_locked): who wrote the mail held here,
+    /* The meeting point (xi_census_step): who wrote the mail held here,
      * so their identity is kept with it, how much was left first-hand, and
      * how much each author left today. */
     uint32_t mail_auth[XI_AUTH_MAX];
@@ -501,6 +501,9 @@ struct xprsidx_s {
         int      type;
         uint32_t i, dead, kept;
     } tt;
+    /* The count of the letters held when the store opened (xi_census_step):
+     * entries of the message tail still to look at, and how many more may be. */
+    struct { bool on; uint32_t left, budget; } cn;
     /* The XDIR1 directory (36.9), kept rather than recomputed. Rebuilding it
      * means reading every record in the store: on the dongle's filled card
      * that is ~800k reads and 256 MB off the SD, holding this store's lock
@@ -975,7 +978,11 @@ static void xi_reg_load(xprsidx_t *st);
 static void xi_reg_save(xprsidx_t *st);
 static bool xi_evict_locked(xprsidx_t *st);
 static void xi_kc_load(xprsidx_t *st);   /* with the owner's kinds, below */
-static void xi_census_locked(xprsidx_t *st);
+#ifdef XPRSIDX_HOST_TEST
+extern uint32_t xprsindex_test_slice;
+#endif
+static void xi_census_begin(xprsidx_t *st);
+static void xi_census_step(xprsidx_t *st);
 static bool xi_left_admit(xprsidx_t *st, const char *from, uint32_t now);
 /* Written about now, by this station's clock: the year a letter waits is
  * counted from its own date, so one dated long ago (a replay, a device with
@@ -1946,8 +1953,10 @@ xprsidx_t *xprsindex_open2(const char *dir, uint32_t recs)
         XI_LOGW("no memory for the id set: duplicates caught by the rings only");
     }
     st->ready = true;
-    xi_census_locked(st);
-#ifndef XPRSIDX_HOST_TEST
+    xi_census_begin(st);
+#ifdef XPRSIDX_HOST_TEST
+    while (st->cn.on && !xprsindex_test_slice) xi_census_step(st);
+#else
     /* Core 1, deliberately. The BLE controller and host are pinned to core 0
      * (CONFIG_BT_NIMBLE_PINNED_TO_CORE 0), WiFi runs there and so does the main
      * task, while core 1 sits nearly idle. SD transactions are long and this is
@@ -3858,7 +3867,8 @@ static int xi_add_locked(xprsidx_t *st, const char *wire, int len,
     st->next_index++;
     st->count++;
 #ifdef XPRSIDX_HOST_TEST
-    while (xi_evict_locked(st)) {}
+    if (st->cn.on) xi_census_step(st);          /* as the writer does */
+    else while (xi_evict_locked(st)) {}
 #endif
     return XI_ADD_STORED;
 }
@@ -4558,7 +4568,7 @@ static void xi_writer_task(void *arg)
         /* Housekeeping also when nothing was written: a clear asked for,
          * a budget lowered, a retirement under way or the kinds still being
          * counted go on at once, not with the next packet. */
-        if (n || st->purge_upto || st->trim || st->ev.on || st->tt.on ||
+        if (n || st->cn.on || st->purge_upto || st->trim || st->ev.on || st->tt.on ||
             (!st->kc_valid && st->kc_go)) {
             XI_LOCK(st);
             int64_t h0 = esp_timer_get_time();
@@ -4580,7 +4590,8 @@ static void xi_writer_task(void *arg)
              * heard meanwhile is written first (36.11: mail carries forward,
              * the spool goes first). Once it has nothing to give, a lowered
              * budget waits for writes again. */
-            if (!xi_evict_step(st, UINT32_MAX)) st->trim = false;
+            if (st->cn.on) xi_census_step(st);     /* a retirement waits for it */
+            else if (!xi_evict_step(st, UINT32_MAX)) st->trim = false;
             /* And a slice of the first count, whether or not a retirement
              * is under way: on a store that sits at its budget one always
              * is, and the count waited behind it for ever (C3). */
@@ -4604,7 +4615,7 @@ static void xi_writer_task(void *arg)
         }
         /* Work left: come back after a breath, not after the drain period.
          * The breath is what lets the receive path's records in. */
-        st->busy = st->purge_upto || st->trim || st->ev.on || st->tt.on ||
+        st->busy = st->cn.on || st->purge_upto || st->trim || st->ev.on || st->tt.on ||
                    (!st->kc_valid && st->kc_go);
     }
 }
@@ -4643,31 +4654,85 @@ static bool xi_left_admit(xprsidx_t *st, const char *from, uint32_t now)
     return true;
 }
 
-static bool xi_census_cb(const xprsidx_rec_t *rec, void *ctx)
+/* Who wrote the mail held here, and how much of it was left first-hand.
+ *
+ * Read once after the store opens, by the writer, a slice at a time. It was
+ * one pass inside the opening: up to 4,000 records, 75 s on a T-Deck
+ * (X3SEP2, 2027-01-01), and the station kept nothing it heard until it was
+ * over. What is filed meanwhile is counted when it is accepted
+ * (xi_add_locked), so the count starts where the tail ended at the opening and
+ * goes back from there. No segment is retired until it is done: a retirement
+ * asks it whose identities to keep, and trims the tail it reads. Until then
+ * left_n is short, so a letter may be taken into the longest-lived class
+ * past its bound. */
+#define XI_CENSUS_MAX  4096u
+#define XI_CENSUS_WIN  16u
+
+static void xi_census_note(xprsidx_t *st, const xi_rec_t *r)
 {
-    xprsidx_t *st = ctx;
-    if (!(rec->flags & XI_F_MAIL)) return true;
-    xi_auth_add(st, rec->from);
-    if (rec->flags & XI_F_LEFT) st->left_n += 1;
-    return true;
+    if (r->type != XI_T_MESSAGE || !(r->flags & XI_F_MAIL)) return;
+    xi_auth_add(st, r->from);
+    if (r->flags & XI_F_LEFT) st->left_n += 1;
 }
 
-/* Who wrote the mail held here, and how much of it was left first-hand:
- * read once when the store opens and again when a segment goes, one pass
- * over the messages. */
-static void xi_census_locked(xprsidx_t *st)
+static void xi_census_begin(xprsidx_t *st)
 {
+    char path[96];
+    xi_type_path(st, path, sizeof path, XI_T_MESSAGE);
     st->mail_auth_n = 0;
     st->left_n = 0;
-    xprsidx_query_t q = {
-        .type = -1,
-        .types = xprsidx_type_mask("message"),
-        .trusted = true,
-        .limit = 4000,
-        .newest_first = true,
-    };
-    xi_query_locked(st, &q, xi_census_cb, st);
+    st->cn.left = xi_file_size(path) / (uint32_t)sizeof(uint32_t);
+    st->cn.budget = XI_CENSUS_MAX;
+    /* Record 0 is in no tail (xi_type_append). */
+    xi_rec_t r;
+    if (st->oldest_first == 0 && st->next_index > 0 && xi_read_rec(st, 0, &r))
+        xi_census_note(st, &r);
+    st->cn.on = st->cn.left > 0;
 }
+
+/* One slice. Lock held, writer task. */
+static void xi_census_step(xprsidx_t *st)
+{
+#ifdef XPRSIDX_HOST_TEST
+    const int64_t t0 = 0;
+#else
+    const int64_t t0 = esp_timer_get_time();
+#endif
+    uint32_t done = 0;
+    while (st->cn.left && st->cn.budget && !xi_slice_over(st, t0, done)) {
+        uint32_t win[XI_CENSUS_WIN];
+        uint32_t take = st->cn.left < XI_CENSUS_WIN ? st->cn.left : XI_CENSUS_WIN;
+        char path[96];
+        xi_type_path(st, path, sizeof path, XI_T_MESSAGE);
+        FILE *f = fopen(path, "rb");
+        bool ok = f && fseek(f, (long)(st->cn.left - take) * (long)sizeof win[0], SEEK_SET) == 0 &&
+                  fread(win, sizeof win[0], take, f) == take;
+        if (f) fclose(f);
+        if (!ok) { st->cn.left = 0; break; }
+        while (take && st->cn.budget && !xi_slice_over(st, t0, done)) {
+            const uint32_t i = win[--take];
+            st->cn.left -= 1;
+            st->cn.budget -= 1;
+            done += 1;
+            xi_rec_t r;
+            /* 0 is a hole, and what is not on the card any more stays out. */
+            if (i == 0 || i < st->oldest_first || i >= st->next_index) continue;
+            if (xi_read_rec(st, i, &r)) xi_census_note(st, &r);
+        }
+    }
+    if (st->cn.left && st->cn.budget) return;
+    st->cn.on = false;
+    XI_LOGI("letters counted: %u left here, %d authors",
+            (unsigned)st->left_n, st->mail_auth_n);
+}
+
+#ifdef XPRSIDX_HOST_TEST
+uint32_t xprsindex_test_left(const xprsidx_t *st, bool *counting)
+{
+    if (counting) *counting = st->cn.on;
+    return st->left_n;
+}
+#endif
 
 /* The public entry points hold the lock; everything below them assumes it. */
 bool xprsindex_left_take(xprsidx_t *st, char *id, int id_cap, char *from, int from_cap,

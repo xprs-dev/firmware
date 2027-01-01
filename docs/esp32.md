@@ -435,6 +435,17 @@ loses it whole and does its own wear levelling.
   append-only for that reason (below).
 
 
+**A store that is opening still has to keep what it hears (2027-01-01).**
+A T-Deck with 38,000 records opened its store two minutes after a start and
+took nothing until then: a letter left with it in that time was heard and
+lost. The waiting ring exists before the store does, so it now takes what
+people wrote (not keys, not station talk) from the first moment, each packet
+once, and idx_task files it when the store is there (`idx_takes`). And the
+longest part of the opening, the count of the letters held, is a job of the
+writer's after it, in slices (`xi_census_step`); evictions wait for it, as
+they always did. New work at the opening: ask whether the station needs it
+before it may hear, and if not, give it to the writer.
+
 **The type tails were the file that was still written in the middle
 (2026-12-31).** After an eviction `t/NN.idx` lost its dead entries by being
 compacted in place, 64 entries at a time. On LittleFS each of those writes

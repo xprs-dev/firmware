@@ -756,6 +756,56 @@ static void test_tail_trim_in_slices(const char *dir)
     xprsindex_test_slice = 0;
 }
 
+/* The count of the letters held is made after the store opened, a slice at a
+ * time: what is filed and asked meanwhile is right, and nothing is counted
+ * twice or missed. */
+extern uint32_t xprsindex_test_left(const xprsidx_t *st, bool *counting);
+static void test_census_in_slices(const char *dir)
+{
+    rm_rf(dir);
+    xprsidx_t *st = xprsindex_open(dir);
+    CHECK(st != NULL, "open");
+    const uint32_t now = 1772355600u;                    /* 2026-03-01 09:00 */
+    char w[200];
+    /* The first is record 0, which no tail holds. */
+    for (int i = 0; i < 60; i++) {
+        snprintf(w, sizeof w, "t:message f:X1LE%02d d:X1AWAY ts:2026-03-01_09:00:00 m:word %d", i, i);
+        CHECK(xprsindex_add3(st, w, (int)strlen(w), -50, false, now, XI_B_BLE) == XI_ADD_STORED, "letter %d", i);
+    }
+    bool counting = true;
+    const uint32_t before = xprsindex_test_left(st, &counting);
+    CHECK(before == 60 && !counting, "%u letters filed", (unsigned)before);
+    xprsindex_close(st);
+
+    xprsindex_test_slice = 1;
+    st = xprsindex_open(dir);
+    CHECK(xprsindex_test_left(st, &counting) == 1 && counting, "the opening did the count");
+    /* Found at once, count or no count. */
+    xprsidx_query_t q = { .type = -1, .types = xprsidx_type_mask("message,receipt"), .to = "X1AWAY",
+                          .trusted = true, .limit = 100, .newest_first = true };
+    collect_t c = { 0 };
+    CHECK(xprsindex_query(st, &q, collect, &c) == 60, "a letter is not found while counting");
+    /* One more letter while it counts. */
+    snprintf(w, sizeof w, "t:message f:X1NEW d:X1AWAY ts:2026-03-01_09:00:00 m:new");
+    CHECK(xprsindex_add3(st, w, (int)strlen(w), -50, false, now, XI_B_BLE) == XI_ADD_STORED, "the new letter");
+    int adds = 1;
+    for (; adds < 200; adds++) {
+        xprsindex_test_left(st, &counting);
+        if (!counting) break;
+        snprintf(w, sizeof w, "t:info f:X1IN ts:2026-03-01_09:%02d:%02d m:i%d", adds / 60, adds % 60, adds);
+        xprsindex_add(st, w, (int)strlen(w), 0, false, now);
+    }
+    CHECK(!counting && adds >= 59, "counted after %d packets", adds);
+    CHECK(xprsindex_test_left(st, NULL) == 61, "%u letters counted, 61 held",
+          (unsigned)xprsindex_test_left(st, NULL));
+    xprsindex_close(st);
+    xprsindex_test_slice = 0;
+    st = xprsindex_open(dir);
+    CHECK(xprsindex_test_left(st, &counting) == 61 && !counting, "counted whole: %u",
+          (unsigned)xprsindex_test_left(st, NULL));
+    xprsindex_close(st);
+}
+
 /* A volume short of room takes the oldest segment even while the archive is
  * inside its own budget: on a C3 the log, gossip and cluster slack filled
  * the volume with the archive at 382 of 633 KB (2026-11-14). */
@@ -2840,6 +2890,7 @@ int main(void)
     test_directory_tracks_the_store(dir);
     test_evicts_on_real_bytes(dir);
     test_tail_trim_in_slices(dir);
+    test_census_in_slices(dir);
     test_evicts_on_a_full_volume(dir);
     test_verifies_what_it_stores(dir);
     test_retention_priorities(dir);
